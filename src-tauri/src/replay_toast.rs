@@ -3,6 +3,7 @@
 //!
 //! The toast window is excluded from screen capture, so it never shows up in later clips.
 
+use parking_lot::Mutex;
 use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -18,6 +19,9 @@ const FADE_MS: u64 = 220;
 
 /// Bumped on every show so an older hide timer can't close a newer toast.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Serialises "show a toast" against "generation check + hide". Without it a newer toast could
+/// be shown between a hide timer's GENERATION check and its `win.hide()`, and be closed at once.
+static TOAST_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +38,7 @@ pub fn show(app: &AppHandle, state: &'static str, title: impl Into<String>, deta
     let Some(win) = app.get_webview_window(LABEL) else {
         return;
     };
+    let toast_guard = TOAST_LOCK.lock();
     let id = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
 
     // Top-right of the primary monitor's work area, sized for its DPI.
@@ -60,20 +65,28 @@ pub fn show(app: &AppHandle, state: &'static str, title: impl Into<String>, deta
         },
     );
     show_without_activating(&win);
+    drop(toast_guard);
 
     if state != "saving" {
         let app = app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(VISIBLE_MS));
-            if GENERATION.load(Ordering::SeqCst) != id {
+            let Some(win) = app.get_webview_window(LABEL) else {
                 return;
-            }
-            if let Some(win) = app.get_webview_window(LABEL) {
-                let _ = win.emit("replay-toast-hide", id);
-                std::thread::sleep(Duration::from_millis(FADE_MS));
-                if GENERATION.load(Ordering::SeqCst) == id {
-                    let _ = win.hide();
+            };
+            {
+                let _guard = TOAST_LOCK.lock();
+                if GENERATION.load(Ordering::SeqCst) != id {
+                    return;
                 }
+                let _ = win.emit("replay-toast-hide", id);
+            }
+            std::thread::sleep(Duration::from_millis(FADE_MS));
+            // Check and hide under one lock: a newer `show` takes the same lock, so it either
+            // ran before this check (generation differs, we skip) or runs after the hide.
+            let _guard = TOAST_LOCK.lock();
+            if GENERATION.load(Ordering::SeqCst) == id {
+                let _ = win.hide();
             }
         });
     }

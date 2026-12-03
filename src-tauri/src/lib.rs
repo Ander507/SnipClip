@@ -125,8 +125,8 @@ pub fn run() {
             commands::export_theme_pack,
             commands::import_theme_pack,
             commands::read_image_as_data_url,
-            commands::write_text_file,
-            commands::read_text_file,
+            themes::export_theme_file,
+            themes::import_theme_file,
         ])
         .setup(|app| {
             #[cfg(desktop)]

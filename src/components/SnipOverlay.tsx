@@ -324,6 +324,7 @@ export function SnipOverlay({ capture, onClose, onSaved }: Props) {
   const canvasSizeRef = useRef({ w: 0, h: 0 });
   const sampleCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
   blurStrengthRef.current = blurStrength;
   strokesRef.current = strokes;
   redoRef.current = redoStack;
@@ -456,6 +457,7 @@ export function SnipOverlay({ capture, onClose, onSaved }: Props) {
     return () => {
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
       if (toastTimerRef.current != null) window.clearTimeout(toastTimerRef.current);
+      if (closeTimerRef.current != null) window.clearTimeout(closeTimerRef.current);
     };
   }, []);
 
@@ -758,7 +760,7 @@ export function SnipOverlay({ capture, onClose, onSaved }: Props) {
       await persistAnnotated(out.dataUrl, out.w, out.h);
       showToast("Copied to clipboard");
       onSaved();
-      toastTimerRef.current = window.setTimeout(onClose, 450);
+      closeTimerRef.current = window.setTimeout(onClose, 450);
     } catch (err) {
       showToast(String(err));
     } finally {
@@ -780,7 +782,7 @@ export function SnipOverlay({ capture, onClose, onSaved }: Props) {
         await persistAnnotated(out.dataUrl, out.w, out.h);
         showToast("Saved");
         onSaved();
-        toastTimerRef.current = window.setTimeout(onClose, 450);
+        closeTimerRef.current = window.setTimeout(onClose, 450);
       }
     } catch (err) {
       showToast(String(err));

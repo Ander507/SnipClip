@@ -18,6 +18,7 @@ import {
   deleteItem,
   deleteItemFile,
   listItems,
+  markTruncated,
   togglePin,
   openUrl,
   updateClipboardItem,
@@ -328,8 +329,9 @@ function App() {
     const keep = (u: () => void) => (disposed ? u() : void unsubs.push(u));
 
     void listen<ClipboardItem>("clipboard-item", (event) => {
-      const item = event.payload;
-      if (!item) return;
+      if (!event.payload) return;
+      // Events carry capped text like the list does
+      const item = markTruncated(event.payload);
       void refreshCounts();
       const cat = categoryRef.current;
       const q = debouncedQueryRef.current;
@@ -596,8 +598,9 @@ function App() {
 
   async function handleCopyOriginal(id: number) {
     try {
-      const item =
-        items.find((i) => i.id === id) ?? (await getItem(id));
+      // The list holds capped text; anything needing the whole content reads it by id.
+      const cached = items.find((i) => i.id === id);
+      const item = cached && !cached.contentTruncated ? cached : await getItem(id);
       if (!item) {
         setStatus("Item no longer available", 1600, { tone: "error" });
         return;
@@ -616,8 +619,9 @@ function App() {
 
   async function handleCopyMathResult(id: number) {
     try {
-      const item =
-        items.find((i) => i.id === id) ?? (await getItem(id));
+      // The list holds capped text; anything needing the whole content reads it by id.
+      const cached = items.find((i) => i.id === id);
+      const item = cached && !cached.contentTruncated ? cached : await getItem(id);
       if (!item) {
         setStatus("Item no longer available", 1600, { tone: "error" });
         return;

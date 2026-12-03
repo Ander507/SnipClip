@@ -1,21 +1,31 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { AppSettings, CaptureResult, ClipboardItem, ReplayStatus } from "./types";
 
+/**
+ * List / search / event payloads cap long text server-side (`contentTruncated`). Mark the cut
+ * with a trailing "…" so every preview shows it; `getItem` returns the untouched full text.
+ */
+export function markTruncated(item: ClipboardItem): ClipboardItem {
+  return item.contentTruncated ? { ...item, content: `${item.content}…` } : item;
+}
+
 export function listItems(
   category?: string,
   query?: string,
   limit = 200
 ): Promise<ClipboardItem[]> {
-  return invoke("list_items", {
+  return invoke<ClipboardItem[]>("list_items", {
     category: category === "all" ? null : category,
     query: query || null,
     limit,
-  });
+  }).then((items) => (Array.isArray(items) ? items.map(markTruncated) : items));
 }
 
 /** Popup search — pins first, frecency within a query. `limit` is clamped to 5–100 server-side. */
 export function searchClipboard(query: string, limit?: number): Promise<ClipboardItem[]> {
-  return invoke("search_clipboard", { query, limit: limit ?? null });
+  return invoke<ClipboardItem[]>("search_clipboard", { query, limit: limit ?? null }).then(
+    (items) => (Array.isArray(items) ? items.map(markTruncated) : items)
+  );
 }
 
 /**
@@ -195,9 +205,10 @@ export function openUrl(url: string): Promise<void> {
 }
 
 export function updateClipboardItem(id: number, content: string): Promise<ClipboardItem> {
-  return invoke("update_clipboard_item", { id, content });
+  return invoke<ClipboardItem>("update_clipboard_item", { id, content }).then(markTruncated);
 }
 
+/** Full item by id — `content` is complete even when list payloads are capped. */
 export function getItem(id: number): Promise<ClipboardItem | null> {
   return invoke("get_item", { id });
 }
@@ -275,12 +286,14 @@ export function readImageAsDataUrl(path: string): Promise<string> {
   return invoke("read_image_as_data_url", { path });
 }
 
-export function writeTextFilePath(path: string, contents: string): Promise<void> {
-  return invoke("write_text_file", { path, contents });
+/** Opens a native save dialog; resolves false if cancelled. The path never passes through the webview. */
+export function exportThemeFile(contents: string, defaultName: string): Promise<boolean> {
+  return invoke("export_theme_file", { contents, defaultName });
 }
 
-export function readTextFilePath(path: string): Promise<string> {
-  return invoke("read_text_file", { path });
+/** Opens a native open dialog (.json, max 5 MB); resolves null if cancelled. */
+export function importThemeFile(): Promise<string | null> {
+  return invoke("import_theme_file");
 }
 
 export function hideMainWindow(): Promise<void> {

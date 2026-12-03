@@ -190,16 +190,124 @@ where
     ))
 }
 
+/// "A few short lines" of URLs still counts as a link item.
+const MAX_URL_LINES: usize = 5;
+const MAX_URL_LINE_CHARS: usize = 2048;
+
+/// One line that is nothing but a URL: http(s):// or www. prefix, a host, no whitespace and
+/// none of the characters that delimit a URL inside prose.
+fn is_url_line(line: &str) -> bool {
+    if line.chars().count() > MAX_URL_LINE_CHARS {
+        return false;
+    }
+    let lower = line.to_ascii_lowercase();
+    let rest = if lower.starts_with("https://") {
+        &line[8..]
+    } else if lower.starts_with("http://") {
+        &line[7..]
+    } else if lower.starts_with("www.") {
+        &line[4..]
+    } else {
+        return false;
+    };
+    if !rest.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '[') {
+        return false;
+    }
+    !line
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"' | '\'' | '`'))
+}
+
+/// True only when the whole text is one URL, or at most a few lines that are all URLs.
+/// A paragraph, checklist or snippet that merely contains a URL is plain text.
+fn is_url_only(trimmed: &str) -> bool {
+    let mut lines = 0usize;
+    for line in trimmed.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        lines += 1;
+        if lines > MAX_URL_LINES || !is_url_line(line) {
+            return false;
+        }
+    }
+    lines > 0
+}
+
+/// Stored content type for clipboard text: "link" or "text". Language / Markdown labels are
+/// derived on the frontend from the text, never stored.
 fn classify_text(text: &str) -> (&'static str, String) {
     let trimmed = text.trim();
     let preview: String = trimmed.chars().take(120).collect();
-    if trimmed.starts_with("http://")
-        || trimmed.starts_with("https://")
-        || trimmed.starts_with("www.")
-    {
+    if is_url_only(trimmed) {
         ("link", preview)
     } else {
         ("text", preview)
+    }
+}
+
+#[cfg(test)]
+mod classify_tests {
+    use super::*;
+
+    #[test]
+    fn single_url_is_link() {
+        assert_eq!(classify_text("https://example.com/a?b=1").0, "link");
+        assert_eq!(classify_text("  http://example.com/  \r\n").0, "link");
+        assert_eq!(classify_text("www.example.com").0, "link");
+        assert_eq!(classify_text("HTTPS://EXAMPLE.COM/Path").0, "link");
+    }
+
+    #[test]
+    fn few_url_lines_are_link() {
+        assert_eq!(
+            classify_text("https://a.com\nhttps://b.com/x\r\nwww.c.com").0,
+            "link"
+        );
+    }
+
+    #[test]
+    fn prose_with_url_is_text() {
+        assert_eq!(
+            classify_text("See https://example.com for the details of this change.").0,
+            "text"
+        );
+        assert_eq!(classify_text("https://example.com is the docs site").0, "text");
+        assert_eq!(
+            classify_text("https://example.com\nand then some explanation").0,
+            "text"
+        );
+    }
+
+    #[test]
+    fn long_text_starting_with_url_is_text() {
+        let body = format!("https://example.com/issue {}", "word ".repeat(900));
+        assert!(body.len() > 4_000);
+        assert_eq!(classify_text(&body).0, "text");
+    }
+
+    #[test]
+    fn too_many_url_lines_is_text() {
+        let many: Vec<String> = (0..9).map(|i| format!("https://a.com/{i}")).collect();
+        assert_eq!(classify_text(&many.join("\n")).0, "text");
+    }
+
+    #[test]
+    fn markdown_checklist_is_not_link() {
+        let list = "- [ ] P0: Fix missing sidebar counts (1 · #01–08)\n- [x] P1: read https://example.com\n";
+        assert_eq!(classify_text(list).0, "text");
+        assert_eq!(classify_text("[docs](https://example.com)").0, "text");
+    }
+
+    #[test]
+    fn non_urls_are_text() {
+        assert_eq!(classify_text("http://").0, "text");
+        assert_eq!(classify_text("hello world").0, "text");
+        assert_eq!(classify_text("SELECT * FROM users;").0, "text");
+    }
+
+    #[test]
+    fn math_is_still_solved_before_classification() {
+        // process_clipboard_snapshot tries math first; classify_text only sees the rest.
+        assert!(crate::math::try_solve("2+3*4").is_some());
+        assert_eq!(classify_text("2+3*4").0, "text");
     }
 }
 

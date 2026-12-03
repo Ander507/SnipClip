@@ -10,6 +10,48 @@ The work has five phases:
 
 Nothing is committed since `e932ce1`.
 
+## Bugs + QA pass after v1.8.0 (2026-12-03, uncommitted)
+
+Checks: `cargo test --lib` passes 81 (+2 ignored), `cargo build` has no warnings, `tsc` and `npm run build` pass, `scripts/detect-fixtures.mjs` passes 59/59, and `figma-harness/keys.mjs` passes 7/7.
+
+- **Replay (`replay.rs`, `replay_toast.rs`):**
+  - The ffmpeg run rotates every 6 h, before the 33-bit MPEG-TS PTS wraps at about 26.5 h.
+  - A save can span runs: one mp4 per run, joined with the concat demuxer.
+  - A `gate` mutex keeps the janitor and saves apart.
+  - The GDI fallback captures only the chosen monitor (`-offset_x/-offset_y/-video_size`).
+  - The toast's check and hide run under one lock.
+  - Each rotation loses about 1–2 s of footage. A real wrap was not exercised.
+- **Data:**
+  - Vault encryption works in place, with the same file format; legacy files are tested both ways.
+  - `list`/search cap text at 8192 chars (`content_truncated`, `content_length`). Copy, paste, edit and the palette load the full text by id.
+  - Large-library check (`cargo test --release --lib large_library -- --ignored --nocapture`): history caps at 1000 unpinned items. list(200) takes 0.17 ms with a 6 KB payload; search takes 9 ms.
+- **Detection:**
+  - "link" is stored only when the text is nothing but URLs.
+  - There is a Markdown label, with no SQL or other guesses on prose.
+  - Markdown no longer renders as a code block.
+  - Fixtures live in `scripts/detect-fixtures.mjs`.
+- **Audit fixes:**
+  - `strip_indent` panicked on mixed tab/NBSP indents and crashed the app.
+  - `truncate_str` sliced on bytes.
+  - TypeOut doubled CRLF line breaks and silently cut text at 8000 chars (it now falls back to Ctrl+V).
+  - A paste was lost when focusing the target failed; the clip is now staged first and the UI shown again.
+  - Multi-clip form fill now waits for the target to read the clipboard.
+  - Theme file commands accepted any path; they're replaced by native-dialog `export_theme_file` / `import_theme_file` with a 5 MB cap.
+  - Theme ids could traverse paths; they're validated and contained.
+  - `themes.json` is written atomically, and a 40-theme limit error replaces silently dropping the oldest.
+  - GIF cache files are named by a URL hash.
+  - Snip uses the real primary monitor and clamps regions to the desktop.
+  - The snip overlay's close timer was being cancelled.
+- **Incident:** a worker emptied `commands.rs`. It was restored from HEAD with the user's OK and the edits re-applied; no loss.
+- **QA:**
+  - The user confirmed keyboard flows work in the real v1.8.0 window. Claude verified Ctrl+F and live search there, and the rest stopped when Spotify kept taking focus.
+- **Not verified:**
+  - real pasting into apps, focus-failure recovery and the clipboard wait
+  - native theme dialogs
+  - mixed-DPI gdigrab
+  - display scaling above 100%
+  - NVIDIA app hotkey conflict (the NVIDIA app is installed but wasn't tested)
+
 ## Phase 5: UX and visual polish (from the Figma review, 2026-11-24)
 
 - Figma file: https://www.figma.com/design/zBC2IZ8WZ9etWB6LY0LMQ3. Page 0 is the review brief; pages 1–6 hold the 50 real-app captures.

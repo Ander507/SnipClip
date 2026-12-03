@@ -278,35 +278,26 @@ fn checked_klipy_url(raw: &str) -> Result<Url, String> {
     }
 }
 
-/// `[A-Za-z0-9_-]`, max 80 chars; random name when nothing usable is left.
-fn file_stem(slug: &str) -> String {
-    let cleaned: String = slug
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .take(80)
-        .collect();
-    let cleaned = cleaned.trim_matches('-');
-    if cleaned.is_empty() {
-        uuid::Uuid::new_v4().to_string()
-    } else {
-        cleaned.to_string()
+/// Cache file name for a media URL: FNV-1a 64 of the URL, hex. Deterministic across runs and
+/// Rust versions (unlike `DefaultHasher`), and independent of the slug, so two GIFs whose slugs
+/// share a long prefix can never map to the same file.
+fn cache_file_name(url: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in url.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
+    format!("{hash:016x}.gif")
 }
 
 /// Download a KLIPY GIF into the cache (reusing an earlier copy) and return its path.
-pub fn download_gif(app: &AppHandle, url: &str, slug: &str) -> Result<PathBuf, String> {
+pub fn download_gif(app: &AppHandle, url: &str, _slug: &str) -> Result<PathBuf, String> {
     let url = checked_klipy_url(url)?;
     let dir = gif_cache_dir(app)?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     prune_old_gifs(&dir);
 
-    let dest = dir.join(format!("{}.gif", file_stem(slug)));
+    let dest = dir.join(cache_file_name(url.as_str()));
     if dest.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
         // fresh mtime so a GIF still on the clipboard isn't pruned out from under it
         if let Ok(file) = std::fs::File::options().write(true).open(&dest) {
@@ -401,4 +392,20 @@ pub fn resolve_cached_gif(app: &AppHandle, path: &str) -> Result<PathBuf, String
         return Err(rejected());
     }
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_shared_prefix_urls_get_distinct_cache_files() {
+        let prefix = "https://static.klipy.com/ii/".to_string() + &"a".repeat(120);
+        let a = cache_file_name(&format!("{prefix}-one.gif"));
+        let b = cache_file_name(&format!("{prefix}-two.gif"));
+        assert_ne!(a, b);
+        assert!(a.ends_with(".gif") && a.len() == 20);
+        // stable for the same URL
+        assert_eq!(a, cache_file_name(&format!("{prefix}-one.gif")));
+    }
 }

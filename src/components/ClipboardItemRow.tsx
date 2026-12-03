@@ -20,8 +20,9 @@ import {
 } from "lucide-react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { ClipboardItem } from "../lib/types";
+import { getItem } from "../lib/api";
 import type { Density } from "../lib/uiPrefs";
-import { detectLanguage, languageLabel } from "../lib/codeDetect";
+import { detectLanguage, languageLabel, isCodeLanguage } from "../lib/codeDetect";
 import { parseTranslatedContent } from "../lib/translatedContent";
 import { parseMathContent } from "../lib/mathContent";
 import { charCountLabel, dimensionsLabel, sourceLabel } from "../lib/itemMeta";
@@ -94,11 +95,13 @@ export function ClipboardItemRow({
   const m = ROW_METRICS[density];
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(item.content || item.preview || "");
+  // Full text when the list payload is capped (set by startEdit); the baseline for "changed?".
+  const [fullText, setFullText] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const textBody = item.content || item.preview || "";
   const lang = item.contentType === "text" ? detectLanguage(textBody) : "plain";
-  const isCode = lang !== "plain";
+  const isCode = isCodeLanguage(lang);
   const isImage = isImageItem(item);
   const isVideo = isVideoItem(item);
   const isMath = item.contentType === "math";
@@ -122,7 +125,9 @@ export function ClipboardItemRow({
   const chars =
     isImage || isVideo || isMath
       ? null
-      : charCountLabel(isTranslated ? translatedParts?.translated ?? "" : textBody);
+      : item.contentTruncated && item.contentLength
+        ? `${item.contentLength.toLocaleString()} chars`
+        : charCountLabel(isTranslated ? translatedParts?.translated ?? "" : textBody);
   const typeTag = isCode
     ? languageLabel(lang)
     : isLink && item.contentType === "text"
@@ -137,16 +142,36 @@ export function ClipboardItemRow({
     if (editing) textareaRef.current?.focus();
   }, [editing]);
 
+  async function startEdit() {
+    if (!item.contentTruncated) {
+      setFullText(null);
+      setEditing(true);
+      return;
+    }
+    // The list only carries the first part of a long text: edit the real thing.
+    try {
+      const full = await getItem(item.id);
+      if (!full) return;
+      setFullText(full.content);
+      setDraft(full.content);
+      setEditing(true);
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
   function saveEdit() {
     const next = draft.trim();
     if (!next) return;
-    if (next !== textBody) onUpdate(item.id, next);
+    if (next !== (fullText ?? textBody)) onUpdate(item.id, next);
     setEditing(false);
+    setFullText(null);
   }
 
   function cancelEdit() {
     setDraft(textBody);
     setEditing(false);
+    setFullText(null);
   }
 
   const imageKind = item.contentType === "screenshot" ? "Screenshot" : "Image";
@@ -392,7 +417,7 @@ export function ClipboardItemRow({
         ) : (
           <>
             {canEdit && (
-              <ActionButton title="Edit snippet" onClick={() => setEditing(true)}>
+              <ActionButton title="Edit snippet" onClick={() => void startEdit()}>
                 <Pencil size={13} />
               </ActionButton>
             )}

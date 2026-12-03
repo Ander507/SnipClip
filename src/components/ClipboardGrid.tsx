@@ -6,7 +6,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Copy, Film, FolderOpen, Maximize2, Pencil, Pin, Play, ScanText, Trash2 } from "lucide-react";
 import type { ClipboardItem } from "../lib/types";
 import type { ThumbSize } from "../lib/uiPrefs";
-import { detectLanguage } from "../lib/codeDetect";
+import { detectLanguage, isCodeLanguage } from "../lib/codeDetect";
 import { dimensionsLabel, sourceLabel } from "../lib/itemMeta";
 import { parseMathContent } from "../lib/mathContent";
 import { parseTranslatedContent } from "../lib/translatedContent";
@@ -370,7 +370,7 @@ function GridTile({
   const source = sourceLabel(item);
   const time = itemTimeLabel(item.createdAt, now, underDayHeader);
   const isCode =
-    item.contentType === "text" && detectLanguage(item.content || item.preview) !== "plain";
+    item.contentType === "text" && isCodeLanguage(detectLanguage(item.content || item.preview));
   const snippet = isImage || isVideo ? "" : tileSnippet(item);
   const isGif = item.contentType === "gif";
   const kind =

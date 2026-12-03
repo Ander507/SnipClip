@@ -22,14 +22,28 @@ function extractUrlCandidate(text: string): string | null {
   const www = trimmed.match(/www\.[^\s<>"']+/i);
   if (www?.[0]) return stripTrailingUrlPunctuation(www[0]);
 
-  if (/^https?:\/\//i.test(trimmed)) {
-    return stripTrailingUrlPunctuation(trimmed.split(/\s/)[0] ?? trimmed);
-  }
-  if (trimmed.startsWith("www.")) {
-    return stripTrailingUrlPunctuation(trimmed.split(/\s/)[0] ?? trimmed);
-  }
-
   return null;
+}
+
+/** One line that is nothing but a URL (no spaces, no surrounding prose). */
+const URL_LINE_RE = /^(?:https?:\/\/|www\.)[^\s<>"'`]+$/i;
+/** "A few short lines" of URLs still counts as a link item. */
+const MAX_URL_LINES = 5;
+const MAX_URL_LINE_CHARS = 2048;
+
+/**
+ * True only when the WHOLE clipboard text is one URL, or at most a few short lines that are
+ * all URLs. A paragraph (or checklist, code, ...) that merely contains a URL is not a link.
+ */
+export function isUrlOnlyText(text: string | null | undefined): boolean {
+  if (!text) return false;
+  const lines = text
+    .trim()
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  if (lines.length === 0 || lines.length > MAX_URL_LINES) return false;
+  return lines.every((l) => l.length <= MAX_URL_LINE_CHARS && URL_LINE_RE.test(l));
 }
 
 /** Normalize clipboard text into a browser-ready href, or null if it isn't a link. */
@@ -48,9 +62,13 @@ export function linkHrefFromText(text: string): string | null {
   }
 }
 
+/**
+ * Decided by the content, not the stored type: older rows were stored as "link" for any text
+ * that merely started with a URL, so a stored "link" is only trusted when the text is a URL.
+ */
 export function isLinkItem(contentType: string, content: string): boolean {
-  if (contentType === "link") return true;
-  return linkHrefFromText(content) != null;
+  if (contentType !== "text" && contentType !== "link") return false;
+  return isUrlOnlyText(content) && linkHrefFromText(content) != null;
 }
 
 export function displayUrl(text: string): string {
@@ -59,7 +77,8 @@ export function displayUrl(text: string): string {
     try {
       const u = new URL(href);
       const path = u.pathname === "/" ? "" : u.pathname;
-      return u.hostname + path;
+      const extra = text.trim().split(/\r?\n/).filter((l) => l.trim()).length - 1;
+      return u.hostname + path + (extra > 0 ? ` (+${extra} more)` : "");
     } catch {
       return text.trim().slice(0, 120);
     }

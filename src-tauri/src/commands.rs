@@ -326,6 +326,7 @@ pub fn transform_preview(
 
 #[tauri::command]
 pub fn get_item(db: State<'_, Arc<Database>>, id: i64) -> Result<Option<ClipboardItem>, String> {
+    // Full content - list / search / event payloads are capped, this is the by-id fetch.
     db.get(id)
 }
 
@@ -449,9 +450,14 @@ fn clipboard_text_for_item(item: &ClipboardItem) -> &str {
     item.content.as_str()
 }
 
+/// Full item by id (never the capped list payload) - what copy / paste / transforms use.
+fn load_full_item(db: &Database, id: i64) -> Result<ClipboardItem, String> {
+    db.get(id)?.ok_or_else(|| "item not found".to_string())
+}
+
 #[tauri::command]
 pub fn copy_item(db: State<'_, Arc<Database>>, id: i64) -> Result<(), String> {
-    let item = db.get(id)?.ok_or_else(|| "item not found".to_string())?;
+    let item = load_full_item(&db, id)?;
     clipboard::ignore_own_writes(|| copy_item_to_clipboard(&item))
 }
 
@@ -486,7 +492,8 @@ pub fn update_clipboard_item(
     id: i64,
     content: String,
 ) -> Result<ClipboardItem, String> {
-    db.update_text_content(id, &content)
+    // Lists stay light: the frontend refreshes the row, it never needs the full text back.
+    db.update_text_content(id, &content).map(|item| item.for_event())
 }
 
 #[tauri::command]
@@ -1615,16 +1622,6 @@ pub fn read_image_as_data_url(path: String) -> Result<String, String> {
     crate::themes::read_image_path_as_data_url(&path)
 }
 
-#[tauri::command]
-pub fn write_text_file(path: String, contents: String) -> Result<(), String> {
-    crate::themes::write_text_file(&path, &contents)
-}
-
-#[tauri::command]
-pub fn read_text_file(path: String) -> Result<String, String> {
-    crate::themes::read_text_file(&path)
-}
-
 // ---------------------------------------------------------------- instant replay
 
 #[tauri::command]
@@ -1728,5 +1725,36 @@ mod tests {
         std::fs::write(&path, b"snipclip recycle bin test").unwrap();
         super::move_to_recycle_bin(&path).unwrap();
         assert!(!path.exists(), "file should have left its folder");
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+
+    #[test]
+    fn copy_path_gets_full_text_not_the_capped_list_payload() {
+        let dir = std::env::temp_dir().join(format!("snipclip-copy-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(dir.join("snipclip.db")).unwrap();
+        let big = "word ".repeat(250_000); // ~1.25 MB
+        let id = db.insert("text", &big, "word word").unwrap().id;
+
+        let listed = db.list(None, None, 10).unwrap();
+        assert!(listed[0].content_truncated, "list payload must be capped");
+
+        // The exact lookup + text selection `copy_item` performs.
+        let item = load_full_item(&db, id).unwrap();
+        assert!(!item.content_truncated);
+        assert_eq!(clipboard_text_for_item(&item), big);
+
+        // A translated item still splits out the translation when copied.
+        let tid = db
+            .insert("translated", "hola\n\n\u{2014}\u{2014}\u{2014} original \u{2014}\u{2014}\u{2014}\nhello", "ES hola")
+            .unwrap()
+            .id;
+        let t = load_full_item(&db, tid).unwrap();
+        assert_eq!(clipboard_text_for_item(&t), "hola");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -22,6 +22,14 @@ export interface ClipboardItem {
   /** Pixel size for image / screenshot items. */
   width?: number | null;
   height?: number | null;
+  /**
+   * True when `content` is only the first ~8K characters of a longer text (list, search and
+   * live-event payloads). The client has appended a "…" to it. Anything that needs the whole
+   * text (copy, edit, transforms) must fetch it by id with `getItem`.
+   */
+  contentTruncated?: boolean;
+  /** Full length in characters; only set when `contentTruncated`. */
+  contentLength?: number | null;
 }
 
 export interface CaptureResult {

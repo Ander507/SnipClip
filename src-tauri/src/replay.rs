@@ -12,6 +12,13 @@
 //!
 //! Saving a clip waits for the in-progress segment to close, then losslessly concatenates
 //! the last N segments (`concat:` protocol + `-c copy`) into an mp4.
+//!
+//! MPEG-TS timestamps are 33-bit at 90 kHz and wrap after ~26.5 h of one ffmpeg run, which
+//! would corrupt a clip that spans the wrap. The supervisor therefore rotates ffmpeg every
+//! [`ROTATE_AFTER`] with a fresh T0, while segment numbering keeps counting up. Run start
+//! indices are tracked in `Shared::runs`; a save that reaches back across a rotation builds one
+//! intermediate mp4 per run (concat protocol) and joins them with the concat *demuxer*, which
+//! re-bases timestamps per file. A save inside a single run stays on the one-pass fast path.
 
 use crate::db::AppSettings;
 use crate::recording::{ffmpeg_binary, ffmpeg_command, recordings_dir, spawn_stderr_drain};
@@ -21,7 +28,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -31,6 +38,8 @@ pub const MAX_SECONDS: u32 = 600;
 const SEGMENT_SECONDS: u32 = 1;
 /// Extra segments kept beyond the buffer so a save in progress never races the janitor.
 const KEEP_MARGIN: u64 = 4;
+/// Restart ffmpeg this often (fresh T0). Must stay far below the ~26.5 h 33-bit PTS wrap.
+const ROTATE_AFTER: Duration = Duration::from_secs(6 * 60 * 60);
 const SAMPLE_RATE: u64 = 48_000;
 const FRAME_BYTES: usize = 8; // f32 stereo
 
@@ -116,8 +125,14 @@ impl Pipeline {
 struct Shared {
     stop: AtomicBool,
     saving: AtomicBool,
-    /// First segment index written by the current ffmpeg run; older ones use another clock.
-    run_first: AtomicU64,
+    /// Start segment index of each ffmpeg run in the current seamless chain, ascending. Runs
+    /// are chained by proactive rotation; an unexpected restart begins a new chain (the gap in
+    /// footage is real, so a clip never spans it). Segment indices keep counting up across
+    /// runs, but every run uses its own timestamp clock.
+    runs: Mutex<Vec<u64>>,
+    /// Held while the janitor checks `saving` and prunes, and while a save sets `saving`, so a
+    /// prune can never start after a save has begun picking its segments.
+    gate: Mutex<()>,
     status: Mutex<ReplayStatus>,
 }
 
@@ -172,7 +187,7 @@ pub fn status() -> ReplayStatus {
             let mut s = r.shared.status.lock().clone();
             s.saving = r.shared.saving.load(Ordering::SeqCst);
             if s.running {
-                let first = r.shared.run_first.load(Ordering::SeqCst);
+                let first = r.shared.runs.lock().first().copied().unwrap_or(0);
                 let have = list_segments(&r.dir)
                     .into_iter()
                     .filter(|i| *i >= first)
@@ -190,10 +205,12 @@ fn start(config: ReplayConfig) -> Replay {
     let dir = replay_dir();
     let _ = fs::create_dir_all(&dir);
     clear_segments(&dir);
+    let _ = fs::remove_dir_all(dir.join(SAVE_TMP_DIR)); // left behind by a crashed save
     let shared = Arc::new(Shared {
         stop: AtomicBool::new(false),
         saving: AtomicBool::new(false),
-        run_first: AtomicU64::new(0),
+        runs: Mutex::new(Vec::new()),
+        gate: Mutex::new(()),
         status: Mutex::new(ReplayStatus {
             enabled: true,
             seconds: config.seconds,
@@ -268,6 +285,8 @@ fn supervise(config: ReplayConfig, dir: PathBuf, shared: Arc<Shared>) {
     // session to the slow fallback, or leave replay dead until the app restarts.
     let mut chosen: Option<Pipeline> = None;
     let mut failures = 0u32;
+    // The next run continues the previous one (proactive rotation) rather than following a crash.
+    let mut rotating = false;
     while !shared.stop.load(Ordering::SeqCst) {
         let pipeline = match chosen.clone() {
             Some(p) => p,
@@ -298,7 +317,7 @@ fn supervise(config: ReplayConfig, dir: PathBuf, shared: Arc<Shared>) {
             },
         };
         let start_index = list_segments(&dir).last().map(|i| i + 1).unwrap_or(0);
-        shared.run_first.store(start_index, Ordering::SeqCst);
+        push_run(&mut shared.runs.lock(), start_index, rotating);
         let mut run = match spawn_run(&ffmpeg, &config, &pipeline, &dir, start_index) {
             Ok(r) => r,
             Err(e) => {
@@ -313,6 +332,7 @@ fn supervise(config: ReplayConfig, dir: PathBuf, shared: Arc<Shared>) {
                 continue;
             }
         };
+        rotating = false;
         set_status(&shared, |s| {
             s.running = true;
             s.error = None;
@@ -320,25 +340,35 @@ fn supervise(config: ReplayConfig, dir: PathBuf, shared: Arc<Shared>) {
         let started = Instant::now();
 
         let mut last_janitor = Instant::now();
-        let exited = loop {
+        let exit = loop {
             if shared.stop.load(Ordering::SeqCst) {
-                break false;
+                break RunExit::Stopped;
             }
             if let Ok(Some(_)) = run.child.try_wait() {
-                break true;
+                break RunExit::Died;
+            }
+            // Deferred while a save runs; the wrap is ~20 h away so a short delay is harmless.
+            if started.elapsed() >= ROTATE_AFTER && !shared.saving.load(Ordering::SeqCst) {
+                break RunExit::Rotate;
             }
             if last_janitor.elapsed() >= Duration::from_secs(2) {
                 last_janitor = Instant::now();
-                if !shared.saving.load(Ordering::SeqCst) {
-                    prune(&dir, config.seconds as u64 + KEEP_MARGIN);
-                }
+                janitor(&dir, config.seconds as u64 + KEEP_MARGIN, &shared);
             }
             thread::sleep(Duration::from_millis(200));
         };
 
         let log = run.kill();
-        if !exited {
-            break;
+        match exit {
+            RunExit::Stopped => break,
+            RunExit::Rotate => {
+                // Healthy restart: keep the chain, no backoff, no failure counted. `running`
+                // stays true so a save in the ~1 s gap still serves the previous run.
+                rotating = true;
+                failures = 0;
+                continue;
+            }
+            RunExit::Died => {}
         }
         // ffmpeg died on its own (lost the duplication output on a mode switch, GPU reset…)
         let tail: String = log.lines().rev().take(3).collect::<Vec<_>>().join(" | ");
@@ -360,6 +390,43 @@ fn supervise(config: ReplayConfig, dir: PathBuf, shared: Arc<Shared>) {
         }
     }
     set_status(&shared, |s| s.running = false);
+}
+
+enum RunExit {
+    Stopped,
+    Died,
+    Rotate,
+}
+
+/// Record the start of a run. `continues` = proactive rotation (same seamless chain); otherwise
+/// the chain restarts, because footage before an unexpected restart isn't contiguous.
+fn push_run(runs: &mut Vec<u64>, start: u64, continues: bool) {
+    if !continues {
+        runs.clear();
+    }
+    if runs.last() != Some(&start) {
+        runs.push(start);
+    }
+}
+
+/// Drop run entries whose segments are all pruned, keeping the one that still owns the oldest.
+fn trim_runs(runs: &mut Vec<u64>, oldest_existing: u64) {
+    while runs.len() >= 2 && runs[1] <= oldest_existing {
+        runs.remove(0);
+    }
+}
+
+/// Deletes old segments unless a save is in progress. The gate makes the `saving` check and the
+/// prune atomic with respect to a save starting, so a save never loses a segment it selected.
+fn janitor(dir: &Path, keep: u64, shared: &Shared) {
+    let _gate = shared.gate.lock();
+    if shared.saving.load(Ordering::SeqCst) {
+        return;
+    }
+    prune(dir, keep);
+    if let Some(&oldest) = list_segments(dir).first() {
+        trim_runs(&mut shared.runs.lock(), oldest);
+    }
 }
 
 fn backoff(failures: u32) -> Duration {
@@ -419,21 +486,77 @@ fn video_input_args(
         Source::GdiGrab => {
             let mut vf = vec![clock];
             vf.extend(cpu_chain);
-            (
-                vec![
-                    "-f".into(),
-                    "gdigrab".into(),
-                    "-framerate".into(),
-                    fps.to_string(),
-                    "-draw_mouse".into(),
-                    "1".into(),
-                    "-i".into(),
-                    "desktop".into(),
-                ],
-                vec!["-vf".into(), vf.join(",")],
-            )
+            let mut input: Vec<String> = vec![
+                "-f".into(),
+                "gdigrab".into(),
+                "-framerate".into(),
+                fps.to_string(),
+                "-draw_mouse".into(),
+                "1".into(),
+            ];
+            // Without a region gdigrab grabs the whole virtual desktop, ignoring the monitor
+            // setting. If the monitor can't be resolved, falling back to that beats failing.
+            input.extend(gdi_region_args(config.monitor));
+            input.extend(["-i".into(), "desktop".into()]);
+            (input, vec!["-vf".into(), vf.join(",")])
         }
     }
+}
+
+/// A monitor's rectangle on the virtual desktop, in physical pixels (may have negative x/y for
+/// monitors left of / above the primary).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MonitorRect {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    primary: bool,
+}
+
+/// Monitor `index` with the primary first (index 0 = primary, matching DXGI output 0 on typical
+/// setups) and the rest in enumeration order. An out-of-range index clamps to the last monitor.
+fn pick_monitor_rect(rects: &[MonitorRect], index: u32) -> Option<MonitorRect> {
+    let mut ordered: Vec<MonitorRect> = rects.to_vec();
+    ordered.sort_by_key(|r| !r.primary); // stable: primary first, others keep their order
+    let i = (index as usize).min(ordered.len().checked_sub(1)?);
+    ordered.get(i).copied()
+}
+
+/// gdigrab region options for a monitor. Width/height are rounded down to even for the
+/// 4:2:0 encoders. `None` if the rect is too small to capture.
+fn gdi_rect_args(r: &MonitorRect) -> Option<Vec<String>> {
+    let (w, h) = (r.w & !1, r.h & !1);
+    if w < 2 || h < 2 {
+        return None;
+    }
+    Some(vec![
+        "-offset_x".into(),
+        r.x.to_string(),
+        "-offset_y".into(),
+        r.y.to_string(),
+        "-video_size".into(),
+        format!("{w}x{h}"),
+    ])
+}
+
+fn gdi_region_args(monitor: u32) -> Vec<String> {
+    let rects: Vec<MonitorRect> = xcap::Monitor::all()
+        .map(|all| {
+            all.iter()
+                .map(|m| MonitorRect {
+                    x: m.x(),
+                    y: m.y(),
+                    w: m.width(),
+                    h: m.height(),
+                    primary: m.is_primary(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    pick_monitor_rect(&rects, monitor)
+        .and_then(|r| gdi_rect_args(&r))
+        .unwrap_or_default()
 }
 
 fn encoder_args(config: &ReplayConfig, encoder: &str) -> Vec<String> {
@@ -780,8 +903,88 @@ impl Drop for SavingGuard {
     }
 }
 
+/// Which segments a clip of `want` segments should contain, grouped by ffmpeg run (oldest run
+/// first, each ascending, empty groups omitted).
+///
+/// `runs` holds each run's first segment index (ascending); `last_complete` is the newest
+/// segment known to be fully written; `existing` is the sorted list of segments on disk.
+/// Segment indices keep counting across runs, but a run that was stopped by a rotation left its
+/// final segment (index `next_start - 1`) half-written, so that one is never used. The window is
+/// counted in index slots, newest first, so a missing file costs time like it did in reality.
+fn select_segments(
+    runs: &[u64],
+    last_complete: u64,
+    existing: &[u64],
+    want: usize,
+) -> Vec<Vec<u64>> {
+    let mut remaining = want as u64;
+    let mut groups: Vec<Vec<u64>> = Vec::new();
+    for (i, &start) in runs.iter().enumerate().rev() {
+        if remaining == 0 {
+            break;
+        }
+        let end = match runs.get(i + 1) {
+            Some(&next) => match next.checked_sub(2) {
+                Some(e) => e.min(last_complete),
+                None => continue,
+            },
+            None => last_complete,
+        };
+        if end < start {
+            continue;
+        }
+        let lo = start.max((end + 1).saturating_sub(remaining));
+        remaining -= end - lo + 1;
+        let group: Vec<u64> = (lo..=end)
+            .filter(|n| existing.binary_search(n).is_ok())
+            .collect();
+        if !group.is_empty() {
+            groups.push(group);
+        }
+    }
+    groups.reverse();
+    groups
+}
+
+/// Scratch folder (inside the replay dir) for the intermediate per-run mp4s of a multi-run save.
+const SAVE_TMP_DIR: &str = "save_tmp";
+
+struct TempDir(PathBuf);
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run_ffmpeg(ffmpeg: &Path, cwd: &Path, args: &[std::ffi::OsString]) -> Result<(), String> {
+    let result = ffmpeg_command(ffmpeg)
+        .current_dir(cwd)
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if result.status.success() {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&result.stderr);
+    Err(format!(
+        "Saving clip failed: {}",
+        err.lines().last().unwrap_or("ffmpeg error")
+    ))
+}
+
+/// `concat:s_1.ts|s_2.ts|…` input for the segments of one run (relative to the replay dir).
+fn concat_input(group: &[u64]) -> String {
+    let names: Vec<String> = group.iter().map(|i| segment_name(*i)).collect();
+    format!("concat:{}", names.join("|"))
+}
+
 /// Blocking: waits up to ~2.5 s for the current segment to close, then writes the mp4.
 pub fn save_clip() -> Result<SavedClip, String> {
+    use std::ffi::OsString;
+
     let (dir, shared, seconds) = {
         let guard = REPLAY.lock();
         let r = guard
@@ -792,39 +995,41 @@ pub fn save_clip() -> Result<SavedClip, String> {
     if !shared.status.lock().running {
         return Err("Instant replay isn't running yet".into());
     }
-    if shared.saving.swap(true, Ordering::SeqCst) {
-        return Err("Already saving a clip".into());
+    {
+        // Under the gate so a janitor pass is either finished or will see `saving`.
+        let _gate = shared.gate.lock();
+        if shared.saving.swap(true, Ordering::SeqCst) {
+            return Err("Already saving a clip".into());
+        }
     }
     let _saving = SavingGuard(shared.clone());
 
-    let run_first = shared.run_first.load(Ordering::SeqCst);
-    let in_progress = *list_segments(&dir)
+    let newest = *list_segments(&dir)
         .last()
-        .filter(|i| **i >= run_first)
         .ok_or_else(|| "Nothing buffered yet".to_string())?;
 
     // Include the moment the hotkey was pressed: wait for the open segment to finish.
     let deadline = Instant::now() + Duration::from_millis(2500);
-    let mut last = in_progress.checked_sub(1);
+    let mut last_complete = newest.checked_sub(1);
     while Instant::now() < deadline {
-        if list_segments(&dir).last().is_some_and(|n| *n > in_progress) {
-            last = Some(in_progress);
+        if list_segments(&dir).last().is_some_and(|n| *n > newest) {
+            last_complete = Some(newest);
             break;
         }
         thread::sleep(Duration::from_millis(50));
     }
-    let last = last
-        .filter(|l| *l >= run_first)
-        .ok_or_else(|| "Nothing buffered yet".to_string())?;
-    let first = last
-        .saturating_add(1)
-        .saturating_sub(seconds as u64 / SEGMENT_SECONDS as u64)
-        .max(run_first);
-    let parts: Vec<String> = (first..=last)
-        .map(segment_name)
-        .filter(|n| dir.join(n).exists())
-        .collect();
-    if parts.is_empty() {
+    let last_complete = last_complete.ok_or_else(|| "Nothing buffered yet".to_string())?;
+
+    let runs = shared.runs.lock().clone();
+    let existing = list_segments(&dir);
+    let groups = select_segments(
+        &runs,
+        last_complete,
+        &existing,
+        (seconds / SEGMENT_SECONDS) as usize,
+    );
+    let total: usize = groups.iter().map(Vec::len).sum();
+    if total == 0 {
         return Err("Nothing buffered yet".into());
     }
 
@@ -839,31 +1044,77 @@ pub fn save_clip() -> Result<SavedClip, String> {
     }
 
     let ffmpeg = ffmpeg_binary()?;
+    let finish = |res: Result<(), String>| -> Result<(), String> {
+        if res.is_err() {
+            let _ = fs::remove_file(&output);
+        }
+        res
+    };
     // Relative names + current_dir keeps the command line short even for 600 segments.
-    let result = ffmpeg_command(&ffmpeg)
-        .current_dir(&dir)
-        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
-        .arg(format!("concat:{}", parts.join("|")))
-        .args(["-map", "0", "-c", "copy", "-movflags", "+faststart", "-y"])
-        .arg(&output)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !result.status.success() {
-        let _ = fs::remove_file(&output);
-        let err = String::from_utf8_lossy(&result.stderr);
-        return Err(format!(
-            "Saving clip failed: {}",
-            err.lines().last().unwrap_or("ffmpeg error")
-        ));
+    if groups.len() == 1 {
+        // Fast path: the whole clip is inside one run (one clock), one lossless pass.
+        let args: Vec<OsString> = vec![
+            "-i".into(),
+            concat_input(&groups[0]).into(),
+            "-map".into(),
+            "0".into(),
+            "-c".into(),
+            "copy".into(),
+            "-movflags".into(),
+            "+faststart".into(),
+            "-y".into(),
+            output.clone().into(),
+        ];
+        finish(run_ffmpeg(&ffmpeg, &dir, &args))?;
+    } else {
+        // The clip reaches back across a rotation: each run has its own timestamp clock, so
+        // first remux each run to its own mp4, then join them with the concat demuxer, which
+        // re-bases timestamps per file.
+        let tmp = dir.join(SAVE_TMP_DIR);
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+        let _tmp_guard = TempDir(tmp.clone());
+        let mut list = String::new();
+        for (i, group) in groups.iter().enumerate() {
+            let part = format!("part_{i}.mp4");
+            let args: Vec<OsString> = vec![
+                "-i".into(),
+                concat_input(group).into(),
+                "-map".into(),
+                "0".into(),
+                "-c".into(),
+                "copy".into(),
+                "-y".into(),
+                format!("{SAVE_TMP_DIR}/{part}").into(),
+            ];
+            finish(run_ffmpeg(&ffmpeg, &dir, &args))?;
+            list.push_str(&format!("file '{part}'\n"));
+        }
+        fs::write(tmp.join("list.txt"), list).map_err(|e| e.to_string())?;
+        let args: Vec<OsString> = vec![
+            "-f".into(),
+            "concat".into(),
+            "-safe".into(),
+            "0".into(),
+            "-i".into(),
+            "list.txt".into(),
+            "-map".into(),
+            "0".into(),
+            "-c".into(),
+            "copy".into(),
+            "-movflags".into(),
+            "+faststart".into(),
+            "-y".into(),
+            output.clone().into(),
+        ];
+        finish(run_ffmpeg(&ffmpeg, &tmp, &args))?;
     }
     let (width, height) = probe_dimensions(&ffmpeg, &output).unwrap_or((0, 0));
     Ok(SavedClip {
         path: output,
         width,
         height,
-        seconds: parts.len() as u32 * SEGMENT_SECONDS,
+        seconds: total as u32 * SEGMENT_SECONDS,
     })
 }
 
@@ -905,5 +1156,126 @@ mod tests {
         assert_eq!(ReplayConfig::from_settings(&s).fps, 60);
         s.replay_seconds = 10_000;
         assert_eq!(ReplayConfig::from_settings(&s).seconds, MAX_SECONDS);
+    }
+
+    fn all(a: u64, b: u64) -> Vec<u64> {
+        (a..=b).collect()
+    }
+
+    #[test]
+    fn select_single_run_window() {
+        // Run starts at 100; segments 100..=130 exist; 130 is the last complete one.
+        let existing = all(100, 131);
+        let g = select_segments(&[100], 130, &existing, 10);
+        assert_eq!(g, vec![all(121, 130)]);
+    }
+
+    #[test]
+    fn select_single_run_shorter_than_window() {
+        let existing = all(100, 104);
+        let g = select_segments(&[100], 103, &existing, 30);
+        assert_eq!(g, vec![all(100, 103)]);
+    }
+
+    #[test]
+    fn select_spans_rotation_boundary() {
+        // Run A = 100..=119 (119 was killed mid-write), run B starts at 120 and has 120..=124.
+        let existing = all(100, 125);
+        let g = select_segments(&[100, 120], 124, &existing, 10);
+        // B contributes 5 segments (120..=124); A fills the other 5 slots (114..=118); its
+        // partial 119 is never used.
+        assert_eq!(g, vec![all(114, 118), all(120, 124)]);
+    }
+
+    #[test]
+    fn select_stays_in_new_run_when_it_is_long_enough() {
+        let existing = all(100, 140);
+        let g = select_segments(&[100, 120], 139, &existing, 10);
+        assert_eq!(g, vec![all(130, 139)]);
+    }
+
+    #[test]
+    fn select_before_new_run_has_a_complete_segment() {
+        // Just rotated: run B (start 120) has nothing complete yet, so only run A is used.
+        let existing = all(100, 120);
+        let g = select_segments(&[100, 120], 119, &existing, 5);
+        assert_eq!(g, vec![all(114, 118)]);
+        let g = select_segments(&[100, 120], 120, &existing, 5);
+        assert_eq!(g, vec![all(115, 118), vec![120]]);
+    }
+
+    #[test]
+    fn select_skips_pruned_and_missing_segments() {
+        // Previous run mostly pruned: only 117 and 118 remain of it.
+        let mut existing = vec![117, 118];
+        existing.extend(all(120, 123));
+        let g = select_segments(&[100, 120], 123, &existing, 10);
+        assert_eq!(g, vec![vec![117, 118], all(120, 123)]);
+        // Nothing buffered at all.
+        assert!(select_segments(&[100], 99, &[], 10).is_empty());
+        assert!(select_segments(&[], 10, &all(0, 10), 10).is_empty());
+    }
+
+    #[test]
+    fn select_three_runs() {
+        let existing = all(0, 30);
+        // Runs start at 0, 10, 20; want 12 ending at 24: run 3 gives 20..=24 (5),
+        // run 2 gives 10..=18 minus partial 19 -> top 7 of 10..=18 = 12..=18.
+        let g = select_segments(&[0, 10, 20], 24, &existing, 12);
+        assert_eq!(g, vec![all(12, 18), all(20, 24)]);
+        // A huge window takes everything usable: 0..=8, 10..=18, 20..=24.
+        let g = select_segments(&[0, 10, 20], 24, &existing, 600);
+        assert_eq!(g, vec![all(0, 8), all(10, 18), all(20, 24)]);
+    }
+
+    #[test]
+    fn run_bookkeeping() {
+        let mut runs = Vec::new();
+        push_run(&mut runs, 0, false);
+        push_run(&mut runs, 21_600, true);
+        push_run(&mut runs, 21_600, true); // retried spawn: no duplicate
+        assert_eq!(runs, vec![0, 21_600]);
+        push_run(&mut runs, 21_900, false); // crash: new chain
+        assert_eq!(runs, vec![21_900]);
+
+        let mut runs = vec![0, 100, 200];
+        trim_runs(&mut runs, 50); // run 0 still owns segment 50
+        assert_eq!(runs, vec![0, 100, 200]);
+        trim_runs(&mut runs, 100); // run 0 fully pruned
+        assert_eq!(runs, vec![100, 200]);
+        trim_runs(&mut runs, 500); // the newest run is always kept
+        assert_eq!(runs, vec![200]);
+    }
+
+    fn rect(x: i32, y: i32, w: u32, h: u32, primary: bool) -> MonitorRect {
+        MonitorRect { x, y, w, h, primary }
+    }
+
+    #[test]
+    fn monitor_pick_puts_primary_first_and_clamps() {
+        // Enumeration order: left monitor first, primary second, right third.
+        let rects = [
+            rect(-1920, 0, 1920, 1080, false),
+            rect(0, 0, 2560, 1440, true),
+            rect(2560, 0, 1920, 1080, false),
+        ];
+        assert_eq!(pick_monitor_rect(&rects, 0).unwrap().x, 0);
+        assert_eq!(pick_monitor_rect(&rects, 1).unwrap().x, -1920);
+        assert_eq!(pick_monitor_rect(&rects, 2).unwrap().x, 2560);
+        assert_eq!(pick_monitor_rect(&rects, 15).unwrap().x, 2560);
+        assert!(pick_monitor_rect(&[], 0).is_none());
+    }
+
+    #[test]
+    fn gdi_args_use_physical_rect_with_negative_offsets() {
+        let args = gdi_rect_args(&rect(-1920, -200, 1920, 1080, false)).unwrap();
+        assert_eq!(
+            args,
+            ["-offset_x", "-1920", "-offset_y", "-200", "-video_size", "1920x1080"]
+        );
+        // Odd sizes round down to even.
+        let args = gdi_rect_args(&rect(0, 0, 1367, 769, true)).unwrap();
+        assert_eq!(args[5], "1366x768");
+        assert!(gdi_rect_args(&rect(0, 0, 1, 1080, true)).is_none());
     }
 }

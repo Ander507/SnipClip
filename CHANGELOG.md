@@ -2,6 +2,25 @@
 
 All notable changes to SnipClip are documented here.
 
+## [1.8.1] — 2026-12-03
+
+Bug-fix and hardening release.
+
+### Fixes
+
+- **Crash fixed:** the "strip indent" transform could close SnipClip when lines were indented with a mix of tabs and non-breaking spaces.
+- **Safer themes:** theme import and export now go through the Windows Save / Open dialogs, with a 5 MB limit. Theme ids are validated, so a theme can no longer write files outside SnipClip's theme folder. `themes.json` is saved safely, and going past 40 themes shows a message instead of silently deleting your oldest theme.
+- **Pastes are no longer lost:** if SnipClip can't switch back to the app you came from, the clip stays on your clipboard and SnipClip tells you to press Ctrl+V.
+- **Typing a clip out** no longer doubles Windows line breaks. Text over 8,000 characters is pasted instead of being cut off.
+- **Filling forms with several clips** waits for each app to take the clip, so a slow app no longer gets the wrong one.
+- **Long instant-replay sessions:** replay restarts its recorder every 6 hours so clips stay valid when the PC runs for days, and a clip can span a restart.
+- **Replay without GPU capture** now records only the display you chose, not the whole desktop.
+- **Smarter content labels:** Markdown checklists, headings and lists are labelled Markdown, not SQL or another guessed language. Only a text that is nothing but a link is treated as a link.
+- **Lighter library:** very long texts load only their first 8 KB in the list. Copy and paste still use the full text. Locking the vault on exit uses about half the memory, and existing vaults still open.
+- **Snipping** uses your real primary monitor and rejects impossible region sizes.
+- **GIFs:** two different GIFs can no longer share a cache file and paste the wrong one.
+- The snip overlay's auto-close and the "Clip saved" notice no longer cancel or hide each other by mistake.
+
 ## [1.8.0] — 2026-11-24
 
 ### Instant replay (new)

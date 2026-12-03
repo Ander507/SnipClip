@@ -26,6 +26,43 @@ pub struct ClipboardItem {
     pub width: Option<u32>,
     #[serde(default)]
     pub height: Option<u32>,
+    /// True when `content` is only the first `LIST_CONTENT_MAX_CHARS` characters of a longer
+    /// text (list / event payloads). Fetch the full item with `get_item` before using it.
+    #[serde(default)]
+    pub content_truncated: bool,
+    /// Full length of the text in characters; only set when `content_truncated`.
+    #[serde(default)]
+    pub content_length: Option<usize>,
+}
+
+/// Longest text (in characters) sent to the frontend in list / search / event payloads.
+pub const LIST_CONTENT_MAX_CHARS: usize = 8192;
+
+/// Types whose `content` is never shortened in list payloads: images are already blanked,
+/// video / gif content is a file path, and translated / math rows are small and the
+/// frontend parses structure out of them (translation + original split).
+const LIST_FULL_CONTENT_TYPES: &str = "'image', 'screenshot', 'video', 'gif', 'translated', 'math'";
+
+fn keeps_full_content(content_type: &str) -> bool {
+    matches!(
+        content_type,
+        "image" | "screenshot" | "video" | "gif" | "translated" | "math"
+    )
+}
+
+/// SELECT column list for list-style queries (`prefix` is a table alias like `"i."`, or `""`).
+/// Same first nine columns as `item_from_row`, plus the full character count as a tenth.
+fn list_columns(prefix: &str) -> String {
+    let p = prefix;
+    format!(
+        "{p}id, {p}content_type,
+         CASE WHEN {p}content_type IN ('image', 'screenshot') THEN ''
+              WHEN {p}content_type IN ({LIST_FULL_CONTENT_TYPES}) THEN {p}content
+              ELSE substr({p}content, 1, {LIST_CONTENT_MAX_CHARS}) END,
+         {p}preview, {p}is_pinned, {p}created_at, {p}source_app, {p}width, {p}height,
+         CASE WHEN {p}content_type IN ({LIST_FULL_CONTENT_TYPES}) THEN 0
+              ELSE length({p}content) END"
+    )
 }
 
 /// Optional capture metadata stored alongside a new item.
@@ -49,18 +86,50 @@ fn item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClipboardItem> {
         source_app: row.get(6)?,
         width: row.get::<_, Option<i64>>(7)?.and_then(|v| u32::try_from(v).ok()),
         height: row.get::<_, Option<i64>>(8)?.and_then(|v| u32::try_from(v).ok()),
+        content_truncated: false,
+        content_length: None,
     })
 }
 
+/// Mapper for `list_columns`: like `item_from_row`, with truncation info from column 9.
+fn list_item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClipboardItem> {
+    let mut item = item_from_row(row)?;
+    let full_len = row.get::<_, i64>(9)?.max(0) as usize;
+    if full_len > LIST_CONTENT_MAX_CHARS {
+        item.content_truncated = true;
+        item.content_length = Some(full_len);
+    }
+    Ok(item)
+}
+
 impl ClipboardItem {
-    /// Strip heavy image payloads before emitting to the frontend.
+    /// Strip heavy payloads before sending to the frontend: image data is dropped and long
+    /// text is cut to `LIST_CONTENT_MAX_CHARS` (flagged via `content_truncated`).
     pub fn for_event(&self) -> Self {
         let mut clone = self.clone();
         if clone.content_type == "image" || clone.content_type == "screenshot" {
             clone.content = String::new();
+        } else if !keeps_full_content(&clone.content_type) {
+            if let Some((cut, total)) = truncate_chars(&clone.content, LIST_CONTENT_MAX_CHARS) {
+                clone.content = cut;
+                clone.content_truncated = true;
+                clone.content_length = Some(total);
+            }
         }
         clone
     }
+}
+
+/// `Some((first max_chars characters, total character count))` when `text` is longer than
+/// `max_chars`, else `None`.
+fn truncate_chars(text: &str, max_chars: usize) -> Option<(String, usize)> {
+    // Fast reject: byte length bounds the character count from above.
+    if text.len() <= max_chars {
+        return None;
+    }
+    let mut chars = text.char_indices();
+    let cut = chars.nth(max_chars).map(|(i, _)| i)?;
+    Some((text[..cut].to_string(), text.chars().count()))
 }
 
 pub const CLEAR_INTERVAL_NEVER: &str = "never";
@@ -1310,6 +1379,8 @@ impl Database {
             source_app: meta.source_app.clone(),
             width: meta.width,
             height: meta.height,
+            content_truncated: false,
+            content_length: None,
         })
     }
 
@@ -1368,12 +1439,9 @@ impl Database {
     ) -> Result<Vec<ClipboardItem>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         // Omit full image blobs from list payloads — preview holds a tiny thumbnail.
-        let mut sql = String::from(
-            "SELECT id, content_type,
-                CASE WHEN content_type IN ('image', 'screenshot') THEN '' ELSE content END,
-                preview, is_pinned, created_at, source_app, width, height
-             FROM items WHERE 1=1",
-        );
+        // Same column set as search: images omit their blob (preview holds a thumbnail) and
+        // long text is capped, with its real length in the last column.
+        let mut sql = format!("SELECT {} FROM items WHERE 1=1", list_columns(""));
         let mut binds: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
 
         if let Some(cat) = category {
@@ -1424,7 +1492,7 @@ impl Database {
             binds.iter().map(|b| b.as_ref()).collect();
 
         let rows = stmt
-            .query_map(params_refs.as_slice(), item_from_row)
+            .query_map(params_refs.as_slice(), list_item_from_row)
             .map_err(|e| e.to_string())?;
 
         let mut items = Vec::new();
@@ -1459,22 +1527,20 @@ impl Database {
     fn search_fts(&self, match_q: &str, limit: i64) -> Result<Vec<ClipboardItem>, String> {
         {
             let conn = self.conn.lock().map_err(|e| e.to_string())?;
-            let mut stmt = conn
-                .prepare(
-                    "SELECT i.id, i.content_type,
-                        CASE WHEN i.content_type IN ('image', 'screenshot') THEN '' ELSE i.content END,
-                        i.preview, i.is_pinned, i.created_at, i.source_app, i.width, i.height
-                     FROM items_fts f
-                     JOIN items i ON i.id = f.rowid
-                     WHERE items_fts MATCH ?1
-                     ORDER BY i.is_pinned DESC,
-                              min(i.use_count, 5) DESC,
-                              COALESCE(i.last_used_at, i.created_at) DESC
-                     LIMIT ?2",
-                )
-                .map_err(|e| e.to_string())?;
+            let sql = format!(
+                "SELECT {}
+                 FROM items_fts f
+                 JOIN items i ON i.id = f.rowid
+                 WHERE items_fts MATCH ?1
+                 ORDER BY i.is_pinned DESC,
+                          min(i.use_count, 5) DESC,
+                          COALESCE(i.last_used_at, i.created_at) DESC
+                 LIMIT ?2",
+                list_columns("i.")
+            );
+            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
             let rows = stmt
-                .query_map(params![match_q, limit], item_from_row)
+                .query_map(params![match_q, limit], list_item_from_row)
                 .map_err(|e| e.to_string())?;
             let mut items = Vec::new();
             for row in rows {
@@ -1520,6 +1586,7 @@ impl Database {
         Ok(out)
     }
 
+    /// Full item including the complete `content` (list/search return a capped version).
     pub fn get(&self, id: i64) -> Result<Option<ClipboardItem>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(
@@ -1685,6 +1752,41 @@ fn system_uptime_secs() -> Option<u64> {
 mod tests {
     use super::*;
 
+    /// Large-library timing check (not a pass/fail perf gate; prints timings).
+    /// Run: `cargo test --lib large_library -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn large_library_list_and_search_stay_fast() {
+        let db = Database::open(temp_db("large")).unwrap();
+        // Unpinned history is capped (max 1000); raise it to the ceiling for this check.
+        let mut settings = db.get_settings().unwrap();
+        settings.max_history = 1000;
+        db.save_settings(&settings).unwrap();
+        let big = "lorem ipsum dolor sit amet ".repeat(40_000); // ~1 MB
+        let t0 = std::time::Instant::now();
+        for i in 0..5_000 {
+            let body = if i % 250 == 0 { format!("{big} #{i}") } else { format!("clip number {i} with some text") };
+            db.insert("text", &body, &body.chars().take(80).collect::<String>()).unwrap();
+        }
+        let insert = t0.elapsed();
+        let t1 = std::time::Instant::now();
+        let listed = db.list(None, None, 200).unwrap();
+        let list_time = t1.elapsed();
+        let bytes: usize = listed.iter().map(|i| i.content.len()).sum();
+        let t2 = std::time::Instant::now();
+        let found = db.list(None, Some("number 4999"), 200).unwrap();
+        let kept = db.list(None, None, 100_000).unwrap().len();
+        let search_time = t2.elapsed();
+        println!(
+            "5000 inserts ({} kept by the history cap): insert {:?}, list(200) {:?} ({} KB payload), search {:?} ({} hits)",
+            kept, insert, list_time, bytes / 1024, search_time, found.len()
+        );
+        assert!(bytes < 200 * 9 * 1024, "list payload must stay capped");
+        assert!(list_time < std::time::Duration::from_millis(500));
+        assert!(search_time < std::time::Duration::from_millis(500));
+        assert_eq!(found.len(), 1, "the newest item must be searchable");
+    }
+
     /// Regression: badges used raw content types ("image") while the sidebar looks up tab
     /// ids ("images"), so Images / Screenshots / Clips / Links never showed a count.
     #[test]
@@ -1729,6 +1831,57 @@ hello"),
         assert_eq!(counts["videos"], 2);
         assert_eq!(counts["text"], 2);
         assert_eq!(counts["all"], 10);
+    }
+
+    #[test]
+    fn list_caps_long_text_but_get_returns_it_all() {
+        let db = Database::open(temp_db("listcap")).unwrap();
+        let big = "x".repeat(1_000_000);
+        let id = db.insert("text", &big, "xxxx").unwrap().id;
+        let small_id = db.insert("text", "short note", "short note").unwrap().id;
+        let multibyte = "\u{e9}".repeat(20_000);
+        let mb_id = db.insert("text", &multibyte, "eee").unwrap().id;
+        let link = format!("https://example.com/{}", "a".repeat(50_000));
+        let link_id = db.insert("link", &link, "https://example.com").unwrap().id;
+        let tr = format!("hola\n\n\u{2014}\u{2014}\u{2014} original \u{2014}\u{2014}\u{2014}\n{}", "o".repeat(20_000));
+        let tr_id = db.insert("translated", &tr, "ES").unwrap().id;
+
+        let items = db.list(None, None, 100).unwrap();
+        let find = |id: i64| items.iter().find(|i| i.id == id).unwrap();
+
+        let it = find(id);
+        assert!(it.content_truncated);
+        assert!(it.content.len() <= 8 * 1024, "got {} bytes", it.content.len());
+        assert_eq!(it.content_length, Some(1_000_000));
+        assert!(!find(small_id).content_truncated);
+        assert_eq!(find(small_id).content, "short note");
+        assert_eq!(find(small_id).content_length, None);
+        // the cut counts characters, so it never splits a multibyte char
+        assert!(find(mb_id).content_truncated);
+        assert_eq!(find(mb_id).content.chars().count(), LIST_CONTENT_MAX_CHARS);
+        assert!(find(link_id).content_truncated);
+        // translated rows keep their original section intact
+        assert!(!find(tr_id).content_truncated);
+        assert_eq!(find(tr_id).content, tr);
+
+        // search paths cap too
+        let found = db.search_clipboard("short", 10).unwrap();
+        assert_eq!(found[0].content, "short note");
+        let like = db.list(None, Some("xxxx"), 10).unwrap();
+        assert!(like.iter().any(|i| i.id == id && i.content_truncated));
+
+        // by-id fetch is complete
+        let full = db.get(id).unwrap().unwrap();
+        assert_eq!(full.content, big);
+        assert!(!full.content_truncated);
+        assert_eq!(db.get(mb_id).unwrap().unwrap().content, multibyte);
+
+        // events are capped the same way
+        let ev = full.for_event();
+        assert!(ev.content_truncated);
+        assert!(ev.content.len() <= 8 * 1024);
+        assert_eq!(ev.content_length, Some(1_000_000));
+        assert_eq!(db.get(small_id).unwrap().unwrap().for_event().content, "short note");
     }
 
     fn temp_db(name: &str) -> PathBuf {

@@ -124,10 +124,15 @@ pub fn absolutize_region(
 
 pub fn capture_primary_monitor() -> Result<CaptureResult, String> {
     let monitors = Monitor::all().map_err(|e| e.to_string())?;
-    let monitor = monitors
-        .into_iter()
-        .next()
-        .ok_or_else(|| "no monitors found".to_string())?;
+    let monitor = {
+        let primary_idx = monitors.iter().position(|m| m.is_primary());
+        let mut it = monitors.into_iter();
+        match primary_idx {
+            Some(i) => it.nth(i),
+            None => it.next(),
+        }
+        .ok_or_else(|| "no monitors found".to_string())?
+    };
 
     let name = monitor.name().to_string();
     let img = monitor.capture_image().map_err(|e| e.to_string())?;
@@ -143,8 +148,39 @@ pub fn capture_primary_monitor() -> Result<CaptureResult, String> {
     })
 }
 
+/// Largest accepted width/height for a requested region (physical pixels).
+const MAX_REGION_DIM: u32 = 32_768;
+
+/// Clamp a requested region to the virtual desktop `(x, y, w, h)`. Rejects zero or absurd
+/// sizes and regions that do not intersect the desktop. Handles negative origins.
+pub fn clamp_region_to_desktop(
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    desktop: (i32, i32, u32, u32),
+) -> Result<(i32, i32, u32, u32), String> {
+    if width == 0 || height == 0 {
+        return Err("selection is empty".into());
+    }
+    if width > MAX_REGION_DIM || height > MAX_REGION_DIM {
+        return Err("selection too large".into());
+    }
+    let (dx, dy, dw, dh) = desktop;
+    let x1 = (x as i64).max(dx as i64);
+    let y1 = (y as i64).max(dy as i64);
+    let x2 = (x as i64 + width as i64).min(dx as i64 + dw as i64);
+    let y2 = (y as i64 + height as i64).min(dy as i64 + dh as i64);
+    if x2 <= x1 || y2 <= y1 {
+        return Err("selection is outside the desktop".into());
+    }
+    Ok((x1 as i32, y1 as i32, (x2 - x1) as u32, (y2 - y1) as u32))
+}
+
 /// Capture a screen region as raw RGBA pixels (physical desktop coordinates).
 pub fn capture_region_rgba(x: i32, y: i32, width: u32, height: u32) -> Result<RgbaImage, String> {
+    let vd = virtual_desktop_bounds()?;
+    let (x, y, width, height) = clamp_region_to_desktop(x, y, width, height, (vd.x, vd.y, vd.width, vd.height))?;
     if width < 2 || height < 2 {
         return Err("selection too small".into());
     }
@@ -308,4 +344,54 @@ pub fn capture_result_from_png_bytes(
         height,
         monitor_name: monitor_name.to_string(),
     })
+}
+
+#[cfg(test)]
+mod clamp_tests {
+    use super::clamp_region_to_desktop;
+
+    const DESK: (i32, i32, u32, u32) = (-1920, -200, 3840, 1280);
+
+    #[test]
+    fn inside_unchanged() {
+        assert_eq!(clamp_region_to_desktop(10, 10, 100, 50, DESK), Ok((10, 10, 100, 50)));
+    }
+
+    #[test]
+    fn negative_origin_inside() {
+        assert_eq!(
+            clamp_region_to_desktop(-1900, -150, 200, 100, DESK),
+            Ok((-1900, -150, 200, 100))
+        );
+    }
+
+    #[test]
+    fn partially_outside_is_clamped() {
+        assert_eq!(
+            clamp_region_to_desktop(-2000, -300, 200, 200, DESK),
+            Ok((-1920, -200, 120, 100))
+        );
+        assert_eq!(
+            clamp_region_to_desktop(1900, 1000, 500, 500, DESK),
+            Ok((1900, 1000, 20, 80))
+        );
+    }
+
+    #[test]
+    fn oversize_rejected_or_clamped() {
+        assert!(clamp_region_to_desktop(0, 0, 100_000, 100, DESK).is_err());
+        assert!(clamp_region_to_desktop(0, 0, u32::MAX, u32::MAX, DESK).is_err());
+        assert_eq!(
+            clamp_region_to_desktop(-5000, -5000, 20_000, 20_000, DESK),
+            Ok(DESK)
+        );
+    }
+
+    #[test]
+    fn zero_and_disjoint_rejected() {
+        assert!(clamp_region_to_desktop(0, 0, 0, 10, DESK).is_err());
+        assert!(clamp_region_to_desktop(0, 0, 10, 0, DESK).is_err());
+        assert!(clamp_region_to_desktop(5000, 0, 10, 10, DESK).is_err());
+        assert!(clamp_region_to_desktop(i32::MAX, i32::MAX, 10, 10, DESK).is_err());
+    }
 }

@@ -10,7 +10,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { save, open } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-dialog";
 import type { AppSettings } from "../lib/types";
 import {
   THEME_CSS_VARS,
@@ -30,9 +30,9 @@ import {
   importThemePack,
   listThemePacks,
   readImageAsDataUrl,
-  readTextFilePath,
+  importThemeFile,
   saveThemePack,
-  writeTextFilePath,
+  exportThemeFile,
 } from "../lib/api";
 import { ColorPicker } from "./ColorPicker";
 import { Switch } from "./Switch";
@@ -199,12 +199,7 @@ export function ThemeEditor({ draft, setDraft }: Props) {
     setBusy(`export-${id}`);
     try {
       const json = await exportThemePack(id);
-      const path = await save({
-        defaultPath: `${name.replace(/[^\w\-]+/g, "_") || "snipclip-theme"}.json`,
-        filters: [{ name: "Theme", extensions: ["json"] }],
-      });
-      if (path) {
-        await writeTextFilePath(path, json);
+      if (await exportThemeFile(json, name)) {
         setMessage("Theme exported");
       }
     } catch (err) {
@@ -218,12 +213,8 @@ export function ThemeEditor({ draft, setDraft }: Props) {
     setBusy("import");
     setMessage(null);
     try {
-      const path = await open({
-        multiple: false,
-        filters: [{ name: "Theme", extensions: ["json"] }],
-      });
-      if (!path || typeof path !== "string") return;
-      const json = await readTextFilePath(path);
+      const json = await importThemeFile();
+      if (json == null) return;
       const pack = await importThemePack(json);
       await refreshPacks();
       applyPack(pack);

@@ -53,13 +53,13 @@ jobs:
 
             ### Highlights
 
-            - **Instant replay (new):** SnipClip can record your screen in the background. Press the replay hotkey to save the last 5 s – 10 min as an mp4 (GPU-encoded, with desktop audio). A small "Clip saved" notice and chime confirm it without pulling you out of a game.
-            - **Watch clips in SnipClip:** a built-in player (scrub, speed, loop, frame step, fullscreen) and image viewer (zoom, pan). The Clips tab shows real thumbnails and lengths.
-            - **Uses your whole window:** media grids fill the available width, and screenshots are shown whole.
-            - **One keyboard rule:** Enter pastes into the app you came from, or copies if that app is gone. Ctrl+Enter copies, Ctrl+F searches, Ctrl+P pins. A title-bar pill shows replay, recording and clipboard status.
-            - **Fixes:** sidebar counts, popup search, hotkeys no longer all break when one is taken, Remove vs Delete file (Recycle Bin), recorder bar Pause, a faster and smaller library.
+            A bug-fix and hardening release on top of 1.8.0's instant replay and clip viewer.
 
-            **Quick try:** Settings → Instant replay → on → play something → press your replay hotkey (default `Alt+F10`; NVIDIA's overlay uses it too, so change it if you use the NVIDIA app).
+            - **Crash fixed** in the "strip indent" transform (mixed tab / non-breaking-space indents).
+            - **Safer themes:** import and export go through Windows' own dialogs, theme ids can't write outside SnipClip's folder, and themes are saved safely.
+            - **No lost pastes:** if SnipClip can't switch back to your app, the clip stays on your clipboard and SnipClip tells you so.
+            - **Instant replay** stays reliable in sessions that run for days, and the fallback capture records only the display you chose.
+            - **Better labels and a lighter library:** Markdown is recognised, a paragraph containing a link stays text, and long pastes no longer slow the list.
 
             ### Installation (pick one)
 

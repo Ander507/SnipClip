@@ -209,20 +209,38 @@ fn plain_text(text: &str) -> String {
         .collect()
 }
 
+/// Removes the leading whitespace PREFIX shared (character for character) by
+/// every non-blank line. Working on the actual prefix string (not a byte
+/// count) means we never slice inside a multi-byte char (e.g. NBSP U+00A0),
+/// and lines that mix tabs and spaces only lose what they truly have in common.
 fn strip_indent(text: &str) -> String {
-    let indent = text
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| l.len() - l.trim_start().len())
-        .min()
-        .unwrap_or(0);
-    if indent == 0 {
+    let mut prefix: Option<&str> = None;
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let lead = &line[..line.len() - line.trim_start().len()];
+        prefix = Some(match prefix {
+            None => lead,
+            Some(p) => common_prefix(p, lead),
+        });
+    }
+    let prefix = prefix.unwrap_or("");
+    if prefix.is_empty() {
         return text.to_string();
     }
     text.lines()
-        .map(|l| if l.len() >= indent { &l[indent..] } else { l.trim_start() })
+        .map(|l| l.strip_prefix(prefix).unwrap_or_else(|| l.trim_start()))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Longest common prefix of two strings, always ending on a char boundary.
+fn common_prefix<'a>(a: &'a str, b: &str) -> &'a str {
+    let end = a
+        .char_indices()
+        .zip(b.chars())
+        .find(|((_, ca), cb)| ca != cb)
+        .map(|((i, _), _)| i)
+        .unwrap_or_else(|| a.len().min(b.len()));
+    &a[..end]
 }
 
 fn words(s: &str) -> Vec<String> {
@@ -260,13 +278,10 @@ fn capitalize(word: &str) -> String {
 fn title_case(text: &str) -> String {
     text.split_inclusive(char::is_whitespace)
         .map(|chunk| {
-            let ws: String = chunk
-                .chars()
-                .rev()
-                .take_while(|c| c.is_whitespace())
-                .collect();
-            let word = &chunk[..chunk.len() - ws.len()];
-            format!("{}{}", capitalize(word), ws.chars().rev().collect::<String>())
+            // trim_end_matches always yields a char-boundary-safe prefix.
+            let word = chunk.trim_end_matches(char::is_whitespace);
+            let ws = &chunk[word.len()..];
+            format!("{}{}", capitalize(word), ws)
         })
         .collect()
 }
@@ -425,4 +440,68 @@ fn is_headline(text: &str) -> bool {
         && !text.contains('\n')
         && text.split_whitespace().count() >= 2
         && text.chars().any(|c| c.is_uppercase() || c == ' ')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_indent_does_not_panic_on_multibyte_whitespace() {
+        // "\tfoo\n\u{a0}bar": byte-count indent (1) would slice inside NBSP.
+        let input = "\tfoo\n\u{a0}bar";
+        let out = strip_indent(input);
+        assert_eq!(out, input);
+        // All kinds reachable through apply() must be panic-free too.
+        assert!(apply(TransformKind::StripIndent, input).is_ok());
+    }
+
+    #[test]
+    fn strip_indent_shared_prefix_only() {
+        assert_eq!(strip_indent("    a\n      b\n    c"), "a\n  b\nc");
+        assert_eq!(strip_indent("\t\ta\n\t\t\tb"), "a\n\tb");
+    }
+
+    #[test]
+    fn strip_indent_mixed_tabs_and_spaces() {
+        // Nothing in common -> untouched.
+        assert_eq!(strip_indent("\tfoo\n  bar"), "\tfoo\n  bar");
+        // Common "  " prefix only.
+        assert_eq!(strip_indent("  \tfoo\n    bar"), "\tfoo\n  bar");
+    }
+
+    #[test]
+    fn strip_indent_crlf_and_blank_lines() {
+        assert_eq!(strip_indent("  a\r\n\r\n  b\r\n"), "a\n\nb");
+        assert_eq!(strip_indent("  a\n \n  b"), "a\n\nb");
+    }
+
+    #[test]
+    fn strip_indent_nbsp_and_emoji() {
+        assert_eq!(strip_indent("\u{a0}\u{a0}a\n\u{a0}\u{a0}b"), "a\nb");
+        assert_eq!(strip_indent("\u{a0}a\n\u{a0}\u{a0}b"), "a\n\u{a0}b");
+        assert_eq!(strip_indent("  \u{1F600} hi\n  \u{1F600}\u{1F600}"), "\u{1F600} hi\n\u{1F600}\u{1F600}");
+        assert_eq!(strip_indent("\u{3000}x\n\u{a0}y"), "\u{3000}x\n\u{a0}y");
+    }
+
+    #[test]
+    fn common_prefix_is_char_safe() {
+        assert_eq!(common_prefix("\u{a0}\u{a0}", "\u{a0}"), "\u{a0}");
+        assert_eq!(common_prefix("\u{a0}", "\u{a1}"), "");
+        assert_eq!(common_prefix("ab", "abc"), "ab");
+        assert_eq!(common_prefix("abc", "ab"), "ab");
+    }
+
+    #[test]
+    fn title_case_handles_unicode_whitespace() {
+        assert_eq!(title_case("hello\u{a0}world  foo\n"), "Hello\u{a0}World  Foo\n");
+        assert_eq!(title_case("\u{1F600} smile"), "\u{1F600} Smile");
+    }
+
+    #[test]
+    fn url_decode_edge_cases_do_not_panic() {
+        assert_eq!(url_decode("a%20b").unwrap(), "a b");
+        assert!(url_decode("%\u{e9}x").is_err());
+        assert_eq!(url_decode("100%").unwrap(), "100%");
+    }
 }

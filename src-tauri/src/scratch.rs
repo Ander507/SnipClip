@@ -408,7 +408,12 @@ pub fn truncate_str(s: &str, max: usize) -> String {
     if s.len() <= max {
         s.to_string()
     } else {
-        s[..max].to_string()
+        // Back off to the nearest char boundary so multi-byte text never panics.
+        let mut end = max;
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s[..end].to_string()
     }
 }
 
@@ -551,4 +556,19 @@ pub fn take_vec(v: &[u32], n: usize) -> Vec<u32> {
 
 pub fn skip_vec(v: &[u32], n: usize) -> Vec<u32> {
     v.iter().skip(n).copied().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_str_respects_char_boundaries() {
+        assert_eq!(truncate_str("hello", 10), "hello");
+        assert_eq!(truncate_str("hello", 3), "hel");
+        // 'é' is 2 bytes: cutting at byte 1 must back off to 0, not panic.
+        assert_eq!(truncate_str("\u{e9}a", 1), "");
+        assert_eq!(truncate_str("a\u{1F600}b", 3), "a");
+        assert_eq!(truncate_str("a\u{1F600}b", 5), "a\u{1F600}");
+    }
 }

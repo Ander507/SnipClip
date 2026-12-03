@@ -3,7 +3,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Copy } from "lucide-react";
 import type { ClipboardItem } from "../lib/types";
 import type { Density, ThumbSize } from "../lib/uiPrefs";
-import { detectLanguage } from "../lib/codeDetect";
+import { detectLanguage, isCodeLanguage } from "../lib/codeDetect";
 import { useNow } from "../lib/itemMeta";
 import { ClipboardItemRow } from "./ClipboardItemRow";
 import { ClipboardGrid } from "./ClipboardGrid";
@@ -137,7 +137,7 @@ function estimateItemHeight(item: ClipboardItem, m: RowMetrics): number {
     content = MATH_BODY_PX;
   } else if (item.contentType === "translated") {
     content = TRANSLATED_BODY_PX;
-  } else if (item.contentType === "text" && detectLanguage(body) !== "plain") {
+  } else if (item.contentType === "text" && isCodeLanguage(detectLanguage(body))) {
     content = codeBlockHeight(body, m.codeLines) + 4;
   } else {
     const text = body.slice(0, 600).trim();

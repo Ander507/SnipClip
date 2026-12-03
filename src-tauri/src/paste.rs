@@ -57,6 +57,9 @@ pub struct PasteResult {
     /// A paste was requested but there was no safe app to paste into, so the clip was only
     /// copied and no window was hidden. The UI should say so instead of claiming a paste.
     pub fallback_copy: bool,
+    /// Type-out was requested but the text exceeded the type-out cap, so it was pasted with
+    /// Ctrl+V instead. The UI may say "too long to type - pasted instead".
+    pub type_out_fallback: bool,
 }
 
 /// The app a paste would land in, as shown in the "Enter paste into <app>" hint.
@@ -419,6 +422,7 @@ pub fn paste_into_previous(
             count: payloads.len(),
             transform: transform_label,
             fallback_copy: false,
+            type_out_fallback: false,
         });
     }
 
@@ -436,6 +440,7 @@ pub fn paste_into_previous(
             count: payloads.len(),
             transform: transform_label,
             fallback_copy: true,
+            type_out_fallback: false,
         });
     }
 
@@ -455,39 +460,44 @@ pub fn paste_into_previous(
                 count: payloads.len(),
                 transform: transform_label,
                 fallback_copy: true,
+                type_out_fallback: false,
             });
         };
 
-        hide_snipclip_surfaces(app);
+        // Put the first clip on the clipboard BEFORE hiding anything or touching focus. If focus
+        // can't be restored the text is already safe on the clipboard instead of being lost with
+        // an error nobody can see. (Type-out of short text deliberately skips this: it exists for
+        // fields that must not see the clipboard, so it is only staged on a focus failure.)
+        let first = payloads
+            .first()
+            .ok_or_else(|| "Nothing to paste".to_string())?;
+        let first_staged = input_plan(mode, first.as_text()) != InputPlan::TypeOut;
+        if first_staged {
+            clipboard::ignore_own_writes(|| first.stage())?;
+        }
+
+        let hidden = hide_snipclip_surfaces(app);
         // let the OS hand focus back before we force the stored HWND
         thread::sleep(Duration::from_millis(45));
 
-        focus_hwnd(target)?;
+        if let Err(e) = focus_hwnd(target) {
+            let on_clipboard = first_staged || clipboard::ignore_own_writes(|| first.stage()).is_ok();
+            restore_snipclip_surfaces(app, &hidden);
+            return Err(focus_failure_message(&e, on_clipboard));
+        }
         thread::sleep(Duration::from_millis(35));
         release_stuck_modifiers();
 
-        let mut typed_any = false;
-        let last = payloads.len().saturating_sub(1);
-        for (index, payload) in payloads.iter().enumerate() {
-            let type_out = mode == PasteMode::TypeOut && payload.as_text().is_some();
-            if type_out {
-                type_unicode(payload.as_text().unwrap_or_default())?;
-                typed_any = true;
+        let mut outcome = SequenceOutcome::default();
+        if let Err(e) = run_sequence(&payloads, mode, field_key, first_staged, &mut outcome) {
+            // Never leave Ctrl/Shift/Alt/Win (or Enter/Tab) logically held after a failed send.
+            release_stuck_modifiers();
+            restore_snipclip_surfaces(app, &hidden);
+            return Err(if outcome.staged {
+                format!("{e}. The clip is on your clipboard - press Ctrl+V to paste it.")
             } else {
-                payload.stage()?;
-                // clipboard owner change needs a beat before the target reads it
-                thread::sleep(Duration::from_millis(25));
-                send_ctrl_v()?;
-            }
-            if index < last {
-                thread::sleep(Duration::from_millis(60));
-                match field_key {
-                    FieldKey::Tab => send_vk(0x09)?,
-                    FieldKey::Enter => send_vk(0x0D)?,
-                    FieldKey::None => {}
-                }
-                thread::sleep(Duration::from_millis(40));
-            }
+                e
+            });
         }
 
         let title = window_title(target);
@@ -496,20 +506,154 @@ pub fn paste_into_previous(
         }
 
         let result = PasteResult {
-            mode: if typed_any {
+            mode: if outcome.typed_any {
                 PasteMode::TypeOut
             } else {
                 PasteMode::Paste
             },
             target_title: title,
-            typed: typed_any,
+            typed: outcome.typed_any,
             count: payloads.len(),
             transform: transform_label,
             fallback_copy: false,
+            type_out_fallback: outcome.type_out_fallback,
         };
         let _ = app.emit("paste-done", &result);
         Ok(result)
     }
+}
+
+/// How one payload reaches the target app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InputPlan {
+    /// Unicode key events — never touches the clipboard.
+    TypeOut,
+    /// Stage on the clipboard and send Ctrl+V.
+    Paste,
+    /// Type-out was requested but the text is longer than [`TYPE_OUT_MAX_CHARS`]: paste instead.
+    PasteFallback,
+}
+
+/// Longest text type-out will inject key by key. Beyond this the SendInput flood can freeze the
+/// target (and takes ages), so we fall back to a normal Ctrl+V paste rather than silently
+/// truncating.
+const TYPE_OUT_MAX_CHARS: usize = 8_000;
+
+/// Decide how to deliver a payload. `text` is `None` for non-text clips (images, files).
+fn input_plan(mode: PasteMode, text: Option<&str>) -> InputPlan {
+    match (mode, text) {
+        (PasteMode::TypeOut, Some(t)) => {
+            if t.chars().count() <= TYPE_OUT_MAX_CHARS {
+                InputPlan::TypeOut
+            } else {
+                InputPlan::PasteFallback
+            }
+        }
+        _ => InputPlan::Paste,
+    }
+}
+
+/// Error text when the previous window could not be re-focused. The clip is (normally) already
+/// on the clipboard, so the user can still finish the paste by hand.
+fn focus_failure_message(focus_error: &str, on_clipboard: bool) -> String {
+    if on_clipboard {
+        format!("{focus_error}. The clip is on your clipboard - press Ctrl+V to paste it.")
+    } else {
+        format!("{focus_error}. The clip could not be copied to the clipboard either.")
+    }
+}
+
+/// Progress of the paste loop, kept outside it so error handling knows what already happened.
+#[cfg(windows)]
+#[derive(Default)]
+struct SequenceOutcome {
+    typed_any: bool,
+    type_out_fallback: bool,
+    /// At least one clip was staged on the clipboard (so the user can paste it manually).
+    staged: bool,
+}
+
+/// Minimum time after Ctrl+V before the next clip may overwrite the clipboard.
+#[cfg(windows)]
+const PASTE_SETTLE_MIN_MS: u64 = 250;
+/// Upper bound on the wait, even if some window keeps the clipboard open.
+#[cfg(windows)]
+const PASTE_SETTLE_MAX_MS: u64 = 400;
+
+/// Give the target time to actually read the clipboard after Ctrl+V.
+///
+/// The clipboard sequence number only changes on writes, and we put plain (not delay-rendered)
+/// data on it, so there is no "rendered" signal to wait for. Instead: wait at least
+/// [`PASTE_SETTLE_MIN_MS`] (typical apps process the key and read within that), then keep
+/// waiting while some window still has the clipboard open (`GetOpenClipboardWindow`, i.e. the
+/// target is mid-read), but never longer than [`PASTE_SETTLE_MAX_MS`]. Writes stay wrapped in
+/// `ignore_own_writes`, and the whole wait is well under the 800 ms monitor suppression window,
+/// so the next write renews it before it lapses and nothing reaches the vault.
+#[cfg(windows)]
+fn wait_for_clipboard_read() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetOpenClipboardWindow() -> isize;
+    }
+
+    let start = std::time::Instant::now();
+    let min = Duration::from_millis(PASTE_SETTLE_MIN_MS);
+    let max = Duration::from_millis(PASTE_SETTLE_MAX_MS);
+    loop {
+        thread::sleep(Duration::from_millis(15));
+        let elapsed = start.elapsed();
+        if elapsed >= max {
+            break;
+        }
+        if elapsed >= min && unsafe { GetOpenClipboardWindow() } == 0 {
+            break;
+        }
+    }
+}
+
+/// Deliver every payload to the (already focused) target.
+#[cfg(windows)]
+fn run_sequence(
+    payloads: &[Payload<'_>],
+    mode: PasteMode,
+    field_key: FieldKey,
+    first_staged: bool,
+    outcome: &mut SequenceOutcome,
+) -> Result<(), String> {
+    let last = payloads.len().saturating_sub(1);
+    for (index, payload) in payloads.iter().enumerate() {
+        let plan = input_plan(mode, payload.as_text());
+        if plan == InputPlan::TypeOut {
+            type_unicode(payload.as_text().unwrap_or_default())?;
+            outcome.typed_any = true;
+        } else {
+            if plan == InputPlan::PasteFallback {
+                outcome.type_out_fallback = true;
+            }
+            // the first clip was already staged before focusing
+            if !(index == 0 && first_staged) {
+                clipboard::ignore_own_writes(|| payload.stage())?;
+            }
+            outcome.staged = true;
+            // clipboard owner change needs a beat before the target reads it
+            thread::sleep(Duration::from_millis(25));
+            send_ctrl_v()?;
+            if index < last {
+                // the next clip overwrites the clipboard: make sure this one was read first
+                wait_for_clipboard_read();
+            }
+        }
+        if index < last {
+            thread::sleep(Duration::from_millis(60));
+            match field_key {
+                FieldKey::Tab => send_vk(0x09)?,
+                FieldKey::Enter => send_vk(0x0D)?,
+                FieldKey::None => {}
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+    }
+    Ok(())
 }
 
 fn item_is_textual(item: &ClipboardItem) -> bool {
@@ -544,12 +688,53 @@ fn stage_item(item: &ClipboardItem) -> Result<(), String> {
     }
 }
 
-fn hide_snipclip_surfaces(app: &AppHandle) {
+/// Which SnipClip surfaces were on screen before a paste hid them.
+#[derive(Debug, Clone, Copy, Default)]
+struct HiddenSurfaces {
+    main: bool,
+    palette: bool,
+}
+
+fn hide_snipclip_surfaces(app: &AppHandle) -> HiddenSurfaces {
+    let visible = |label: &str| {
+        app.get_webview_window(label)
+            .is_some_and(|w| w.is_visible().unwrap_or(false))
+    };
+    let hidden = HiddenSurfaces {
+        main: visible("main"),
+        palette: visible("command_palette"),
+    };
     let _ = crate::command_palette::hide_command_palette(app);
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.hide();
     }
     clipboard::set_main_ui_visible(false);
+    hidden
+}
+
+/// Undo [`hide_snipclip_surfaces`] after a failed paste so the error is actually visible.
+/// Re-shows whichever surface started the paste (palette / popup and/or main); if neither was
+/// recorded as visible, falls back to the main window.
+#[cfg(windows)]
+fn restore_snipclip_surfaces(app: &AppHandle, hidden: &HiddenSurfaces) {
+    let mut shown = false;
+    if hidden.palette {
+        if let Some(win) = app.get_webview_window("command_palette") {
+            let _ = win.set_always_on_top(true);
+            let _ = win.set_fullscreen(true);
+            let _ = win.show();
+            let _ = win.set_focus();
+            shown = true;
+        }
+    }
+    if hidden.main || !shown {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+            clipboard::set_main_ui_visible(true);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -651,6 +836,36 @@ fn release_stuck_modifiers() {
     }
 }
 
+/// Unconditionally send key-up for `keys`. Used after a partial SendInput failure so a key whose
+/// key-down got through is never left logically held (a stuck Ctrl would break the whole desktop).
+#[cfg(windows)]
+fn release_keys(keys: &[u16]) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+    };
+
+    let inputs: Vec<INPUT> = keys
+        .iter()
+        .map(|vk| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(*vk),
+                    wScan: 0,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        })
+        .collect();
+    if !inputs.is_empty() {
+        unsafe {
+            let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+        }
+    }
+}
+
 #[cfg(windows)]
 fn send_ctrl_v() -> Result<(), String> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -689,6 +904,8 @@ fn send_ctrl_v() -> Result<(), String> {
 
     let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
     if sent != inputs.len() as u32 {
+        // a partial send may have left Ctrl (or V) held down
+        release_keys(&[0x56, VK_CONTROL.0]);
         return Err(format!(
             "SendInput Ctrl+V incomplete ({sent}/{})",
             inputs.len()
@@ -726,9 +943,45 @@ fn send_vk(vk: u16) -> Result<(), String> {
     let inputs = [make(false), make(true)];
     let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
     if sent != inputs.len() as u32 {
+        release_keys(&[vk]);
         return Err("SendInput field key failed".into());
     }
     Ok(())
+}
+
+/// One logical key press produced by type-out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TypeKey {
+    Enter,
+    Tab,
+    /// One UTF-16 code unit sent as a Unicode key event (astral chars become two units).
+    Unit(u16),
+}
+
+/// Map text to key presses for type-out. Pure so it can be unit tested.
+///
+/// A CRLF pair is ONE Enter (otherwise Windows text gets doubled blank lines); a lone `\r` or
+/// `\n` is also one Enter.
+fn type_out_keys(text: &str) -> Vec<TypeKey> {
+    let mut keys = Vec::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                keys.push(TypeKey::Enter);
+            }
+            '\n' => keys.push(TypeKey::Enter),
+            '\t' => keys.push(TypeKey::Tab),
+            other => {
+                let mut buf = [0u16; 2];
+                keys.extend(other.encode_utf16(&mut buf).iter().map(|u| TypeKey::Unit(*u)));
+            }
+        }
+    }
+    keys
 }
 
 #[cfg(windows)]
@@ -738,96 +991,38 @@ fn type_unicode(text: &str) -> Result<(), String> {
         VIRTUAL_KEY,
     };
 
-    // hard cap so we don't brick the UI typing a novel
-    const MAX_CHARS: usize = 8_000;
-    let mut inputs: Vec<INPUT> = Vec::with_capacity(text.len().min(MAX_CHARS) * 2);
+    // Callers route longer text through the paste fallback (see `input_plan`); refuse rather than
+    // silently typing only part of it.
+    if text.chars().count() > TYPE_OUT_MAX_CHARS {
+        return Err("Text is too long to type out".into());
+    }
 
-    for ch in text.chars().take(MAX_CHARS) {
-        if ch == '\n' || ch == '\r' {
-            // Enter
-            let vk = VIRTUAL_KEY(0x0D);
-            inputs.push(INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: vk,
-                        wScan: 0,
-                        dwFlags: Default::default(),
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            });
-            inputs.push(INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: vk,
-                        wScan: 0,
-                        dwFlags: KEYEVENTF_KEYUP,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            });
-            continue;
-        }
-        if ch == '\t' {
-            let vk = VIRTUAL_KEY(0x09);
-            inputs.push(INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: vk,
-                        wScan: 0,
-                        dwFlags: Default::default(),
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            });
-            inputs.push(INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: vk,
-                        wScan: 0,
-                        dwFlags: KEYEVENTF_KEYUP,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            });
-            continue;
-        }
+    let event = |vk: u16, scan: u16, flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
 
-        let mut utf16 = [0u16; 2];
-        for unit in ch.encode_utf16(&mut utf16) {
-            let scan = *unit;
-            inputs.push(INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VIRTUAL_KEY(0),
-                        wScan: scan,
-                        dwFlags: KEYEVENTF_UNICODE,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            });
-            inputs.push(INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VIRTUAL_KEY(0),
-                        wScan: scan,
-                        dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            });
+    let keys = type_out_keys(text);
+    let mut inputs: Vec<INPUT> = Vec::with_capacity(keys.len() * 2);
+    for key in keys {
+        match key {
+            TypeKey::Enter | TypeKey::Tab => {
+                let vk = if key == TypeKey::Enter { 0x0D } else { 0x09 };
+                inputs.push(event(vk, 0, Default::default()));
+                inputs.push(event(vk, 0, KEYEVENTF_KEYUP));
+            }
+            TypeKey::Unit(unit) => {
+                inputs.push(event(0, unit, KEYEVENTF_UNICODE));
+                inputs.push(event(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+            }
         }
     }
 
@@ -836,6 +1031,8 @@ fn type_unicode(text: &str) -> Result<(), String> {
     for chunk in inputs.chunks(CHUNK) {
         let sent = unsafe { SendInput(chunk, std::mem::size_of::<INPUT>() as i32) };
         if sent != chunk.len() as u32 {
+            // a half-sent Enter/Tab pair must not stay held
+            release_keys(&[0x0D, 0x09]);
             return Err(format!(
                 "SendInput type-out incomplete ({sent}/{})",
                 chunk.len()
@@ -849,6 +1046,58 @@ fn type_unicode(text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn units(s: &str) -> Vec<TypeKey> {
+        s.encode_utf16().map(TypeKey::Unit).collect()
+    }
+
+    #[test]
+    fn type_out_crlf_is_a_single_enter() {
+        assert_eq!(
+            type_out_keys("a\r\nb"),
+            [units("a"), vec![TypeKey::Enter], units("b")].concat()
+        );
+    }
+
+    #[test]
+    fn type_out_lone_cr_and_lf_each_enter() {
+        assert_eq!(type_out_keys("\r"), vec![TypeKey::Enter]);
+        assert_eq!(type_out_keys("\n"), vec![TypeKey::Enter]);
+        assert_eq!(type_out_keys("\n\r"), vec![TypeKey::Enter, TypeKey::Enter]);
+        assert_eq!(type_out_keys("\r\r\n"), vec![TypeKey::Enter, TypeKey::Enter]);
+        assert_eq!(type_out_keys("\r\n\r\n"), vec![TypeKey::Enter, TypeKey::Enter]);
+    }
+
+    #[test]
+    fn type_out_tab_and_astral_chars() {
+        assert_eq!(type_out_keys("\t"), vec![TypeKey::Tab]);
+        // an emoji is a surrogate pair: two Unicode key events
+        assert_eq!(type_out_keys("\u{1F600}"), units("\u{1F600}"));
+        assert_eq!(type_out_keys("\u{1F600}").len(), 2);
+        assert_eq!(type_out_keys(""), vec![]);
+    }
+
+    #[test]
+    fn type_out_falls_back_to_paste_when_too_long() {
+        let short = "x".repeat(TYPE_OUT_MAX_CHARS);
+        let long = "x".repeat(TYPE_OUT_MAX_CHARS + 1);
+        assert_eq!(input_plan(PasteMode::TypeOut, Some(&short)), InputPlan::TypeOut);
+        assert_eq!(input_plan(PasteMode::TypeOut, Some(&long)), InputPlan::PasteFallback);
+        // the cap counts chars, not bytes
+        let emoji = "\u{1F600}".repeat(TYPE_OUT_MAX_CHARS);
+        assert_eq!(input_plan(PasteMode::TypeOut, Some(&emoji)), InputPlan::TypeOut);
+        // non-text clips and other modes always use the clipboard
+        assert_eq!(input_plan(PasteMode::TypeOut, None), InputPlan::Paste);
+        assert_eq!(input_plan(PasteMode::Paste, Some(&long)), InputPlan::Paste);
+    }
+
+    #[test]
+    fn focus_failure_message_says_where_the_text_is() {
+        let ok = focus_failure_message("Could not focus", true);
+        assert!(ok.contains("on your clipboard"), "{ok}");
+        let bad = focus_failure_message("Could not focus", false);
+        assert!(bad.contains("could not be copied"), "{bad}");
+    }
 
     #[test]
     fn shell_classes_are_rejected() {
