@@ -38,9 +38,9 @@
   - Themes: Graphite is the new default, Light table and Night blue are new in the gallery. New installs get the mint accent; a saved accent is kept
   - Timeline's strip saves the chosen length: `save_replay_clip` takes `seconds`
   - Popup: one line per clip, Ctrl or Alt with 1-9 pastes
-  - Checked: `scripts/ui_check.py` 36 of 36, 146 Rust tests, 76 detect-fixtures. In the real app on a test profile: Split, Wall and Timeline with 600 clips, arrow keys, the view kept after a restart, and an 8 s clip saved from a 30 s replay buffer (2560x1440, 480 frames, exactly 8.000 s)
+  - Checked: `scripts/ui_check.py` 36 of 36, 147 Rust tests, 76 detect-fixtures. In the real app on a test profile: Split, Wall and Timeline with 600 clips, arrow keys, the view kept after a restart, and an 8 s clip saved from a 30 s replay buffer (2560x1440, 480 frames, exactly 8.000 s)
   - Not checked in the real app: Enter and the popup's number keys pasting into another app, pictures and clips in Wall
-  - Alt+F10 is taken on the owner's PC (NVIDIA Overlay runs and uses it by default), so the replay hotkey does nothing there until it is changed
+  - Alt+F10 is taken on the owner's PC (NVIDIA Overlay runs and uses it by default), so the default replay shortcut is now Ctrl+Shift+F10. Upgrading moves it only for people who had replay off
 - [x] 7. README corrected for Linux, network use and shortcuts
   - Pictures of the app use the default theme or OLED Black (owner's wish). `docs/vault.png` still shows V1: replace it with a real screenshot at the end
 

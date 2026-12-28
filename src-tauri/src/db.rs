@@ -255,7 +255,7 @@ pub struct AppSettings {
     pub replay_notify_sound: bool,
 }
 
-pub const DEFAULT_HOTKEY_REPLAY: &str = "Alt+F10";
+pub const DEFAULT_HOTKEY_REPLAY: &str = "Control+Shift+F10";
 
 fn default_replay_seconds() -> u32 {
     30
@@ -747,6 +747,15 @@ impl Database {
         let _ = conn.execute("ALTER TABLE items ADD COLUMN height INTEGER", []);
         Self::move_content_last(conn)?;
         conn.execute_batch(ITEM_INDEXES).map_err(|e| e.to_string())?;
+        if version < 1 {
+            // V1 used Alt+F10, which NVIDIA's overlay also takes. Whoever had replay on keeps it.
+            conn.execute(
+                "DELETE FROM settings WHERE key = 'replay_hotkey' AND value = 'Alt+F10'
+                 AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'replay_enabled' AND value = '1')",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        }
         if version < SCHEMA_VERSION {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(|e| e.to_string())?;
@@ -2141,6 +2150,33 @@ hello"),
         assert_eq!(v, SCHEMA_VERSION);
         drop(conn);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn upgrade_moves_the_old_replay_shortcut_only_when_replay_was_never_on() {
+        for (enabled, stored, expect) in [
+            ("0", "Alt+F10", "Control+Shift+F10"),
+            ("1", "Alt+F10", "Alt+F10"),
+            ("0", "Alt+F7", "Alt+F7"),
+        ] {
+            let path = temp_db("replay-key");
+            {
+                let db = Database::open(path.clone()).unwrap();
+                db.set_setting("replay_enabled", enabled).unwrap();
+                db.set_setting("replay_hotkey", stored).unwrap();
+            }
+            // As version 1.8.1 left it
+            Connection::open(&path).unwrap().pragma_update(None, "user_version", 0).unwrap();
+            let db = Database::open(path.clone()).unwrap();
+            assert_eq!(db.get_settings().unwrap().replay_hotkey, expect, "{enabled} {stored}");
+            // Choosing the old one later is respected
+            db.set_setting("replay_hotkey", "Alt+F10").unwrap();
+            drop(db);
+            let db = Database::open(path.clone()).unwrap();
+            assert_eq!(db.get_settings().unwrap().replay_hotkey, "Alt+F10");
+            drop(db);
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
     }
 
     #[test]

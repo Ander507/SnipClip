@@ -175,7 +175,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   klipyApiKey: "",
   replayEnabled: false,
   replaySeconds: 30,
-  replayHotkey: "Alt+F10",
+  replayHotkey: "Control+Shift+F10",
   replayFps: 60,
   replayQuality: "medium",
   replayResolution: "native",

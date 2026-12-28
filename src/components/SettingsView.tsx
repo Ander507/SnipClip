@@ -1848,7 +1848,7 @@ export function SettingsView({
             <>
               <HotkeyRow
                 label="Save replay"
-                hint="Default Alt + F10. Plays a short sound when the clip is saved"
+                hint="Default Ctrl + Shift + F10. Plays a short sound when the clip is saved"
                 value={draft.replayHotkey}
                 active={capturing === "replay"}
                 error={hotkeyError?.target === "replay" ? hotkeyError.message : undefined}
@@ -1856,8 +1856,7 @@ export function SettingsView({
                 onCancel={() => cancelCapture("replay")}
               />
               <p className="-mt-1 px-1 text-[11px] text-fg-muted">
-                Alt+F10 and Alt+Z are also NVIDIA overlay shortcuts — pick another if you use GeForce
-                Experience / NVIDIA app.
+                Avoid Alt+F10 and Alt+Z if you use the NVIDIA app: its overlay takes them.
               </p>
               <div className="rounded-lg border border-line bg-raised">
                 <SettingRow label="Clip length" hint="How far back a saved clip reaches">
