@@ -119,7 +119,7 @@ If audio capture, screen capture or the final merge fails, the app deletes every
 | S3 (C13) | Every screenshot is saved before editing, so the unredacted original stays in Pictures. A blur over a blackout redraws the original underneath it | Traced | Fixed on `v2`: the saved file, library data and clipboard copy are replaced too, blur never sees the original, and its label says it can be undone |
 | S4 (C12) | Trimmed footage can stay inside the exported file. `video_edit.rs:114-149` | Reproduced in part | Re-encode around the cut |
 | S5 (C3, C17) | ffmpeg can keep recording the screen after a crash or update, at about 7 GB per hour. Separately, old footage is not cleaned up | Leftover footage **observed**: 134 MB from an earlier session in `%TEMP%\snipclip-replay`. Continued recording reproduced in part | Tie child processes to the app with a job object; clean up at startup |
-| S6 (C11) | ffmpeg is downloaded without asking and run without an integrity check. `recording.rs:188-198` | Traced | Bundle or pin a version, verify its hash, ask first |
+| S6 (C11) | **Fixed on `v2`.** ffmpeg is downloaded without asking and run without an integrity check. `recording.rs:188-198` | Traced | Bundle or pin a version, verify its hash, ask first |
 
 ### Reliability
 

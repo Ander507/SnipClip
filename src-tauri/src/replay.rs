@@ -269,10 +269,13 @@ fn start(config: ReplayConfig) -> Replay {
         thread::Builder::new()
             .name("replay-supervisor".into())
             .spawn(move || {
-                let ffmpeg = match ffmpeg_binary() {
-                    Ok(p) => p,
-                    Err(e) => {
-                        set_status(&shared, |s| s.error = Some(format!("ffmpeg unavailable: {e}")));
+                // Starts by itself once ffmpeg is there
+                let ffmpeg = loop {
+                    match ffmpeg_binary() {
+                        Ok(p) => break p,
+                        Err(e) => set_status(&shared, |s| s.error = Some(e)),
+                    }
+                    if sleep_unless_stopped(&shared.stop, Duration::from_secs(1)) {
                         return;
                     }
                 };

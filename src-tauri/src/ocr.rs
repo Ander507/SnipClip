@@ -1,17 +1,10 @@
 use ocrs::{ImageSource, OcrEngine, OcrEngineParams};
 use parking_lot::Mutex;
 use rten::Model;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::thread;
-
-const DETECTION_URL: &str = "https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.rten";
-const RECOGNITION_URL: &str =
-    "https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.rten";
 
 static ENGINE: OnceLock<Mutex<Option<OcrEngine>>> = OnceLock::new();
-static OCIRS_READY: AtomicBool = AtomicBool::new(false);
 
 fn engine_slot() -> &'static Mutex<Option<OcrEngine>> {
     ENGINE.get_or_init(|| Mutex::new(None))
@@ -24,49 +17,18 @@ fn ocrs_cache_dir() -> PathBuf {
     std::env::temp_dir().join("ocrs")
 }
 
-fn download_model(url: &str, dest: &Path) -> Result<(), String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(std::time::Duration::from_secs(15))
-        .timeout_read(std::time::Duration::from_secs(60))
-        .build();
-    let response = agent
-        .get(url)
-        .call()
-        .map_err(|e| format!("failed to download OCR model: {e}"))?;
-    let mut reader = response.into_reader();
-    // Download to a temp file and rename, so an interrupted download never leaves a
-    // truncated model that `.exists()` would later treat as valid forever.
-    let tmp = dest.with_extension("rten.part");
-    let result = (|| {
-        let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        std::io::copy(&mut reader, &mut file).map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
-        drop(file);
-        std::fs::rename(&tmp, dest).map_err(|e| e.to_string())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
-}
-
-fn ensure_model_files() -> Result<(PathBuf, PathBuf), String> {
+/// The models version 1 downloaded, if they are there. They are no longer downloaded: it happened
+/// at startup without asking, nothing checked them, and their address now refuses everyone.
+/// Windows' own text recognition does the work either way.
+fn model_files() -> Option<(PathBuf, PathBuf)> {
     let dir = ocrs_cache_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let detection = dir.join("text-detection.rten");
-    let recognition = dir.join("text-recognition.rten");
-    if !detection.exists() {
-        download_model(DETECTION_URL, &detection)?;
-    }
-    if !recognition.exists() {
-        download_model(RECOGNITION_URL, &recognition)?;
-    }
-    Ok((detection, recognition))
+    let (detection, recognition) = (dir.join("text-detection.rten"), dir.join("text-recognition.rten"));
+    (detection.is_file() && recognition.is_file()).then_some((detection, recognition))
 }
 
 // integrating ocrs into rust backend for direct local image-to-text conversion
 fn init_ocrs_engine() -> Result<OcrEngine, String> {
-    let (detection_path, recognition_path) = ensure_model_files()?;
+    let (detection_path, recognition_path) = model_files().ok_or("No text recognition models")?;
     let detection = Model::load_file(detection_path).map_err(|e| e.to_string())?;
     let recognition = Model::load_file(recognition_path).map_err(|e| e.to_string())?;
     OcrEngine::new(OcrEngineParams {
@@ -85,20 +47,8 @@ where
     let mut guard = slot.lock();
     if guard.is_none() {
         *guard = Some(init_ocrs_engine()?);
-        OCIRS_READY.store(true, Ordering::Release);
     }
     f(guard.as_ref().expect("engine initialized"))
-}
-
-/// Load OCR models on a background thread so startup and IPC stay responsive.
-pub fn prewarm() {
-    thread::spawn(|| match init_ocrs_engine() {
-        Ok(engine) => {
-            *engine_slot().lock() = Some(engine);
-            OCIRS_READY.store(true, Ordering::Release);
-        }
-        Err(e) => eprintln!("ocr prewarm skipped: {e}"),
-    });
 }
 
 #[cfg(windows)]
@@ -243,15 +193,5 @@ fn ocr_with_engine(engine: &OcrEngine, bytes: &[u8]) -> Result<String, String> {
 }
 
 pub fn is_available() -> bool {
-    if OCIRS_READY.load(Ordering::Acquire) {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        return true;
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    cfg!(windows) || model_files().is_some()
 }

@@ -5,6 +5,7 @@ import { ask, message } from "@tauri-apps/plugin-dialog";
 import { emit, listen } from "@tauri-apps/api/event";
 import { TitleBar } from "./components/TitleBar";
 import { Sidebar, LIBRARY_TABS } from "./components/Sidebar";
+import { VideoToolsDialog } from "./components/VideoTools";
 import { ViewSwitch } from "./components/ViewSwitch";
 import { SearchBar } from "./components/SearchBar";
 import { ClipboardList } from "./components/ClipboardList";
@@ -155,6 +156,7 @@ function App() {
   const [capture, setCapture] = useState<CaptureResult | null>(null);
   const [status, setStatus] = useStatusToast();
   const [view, setView] = useState<"vault" | "settings">("vault");
+  const [askForFfmpeg, setAskForFfmpeg] = useState(false);
   const [settingsSection, setSettingsSection] = useState<string | null>(null);
   // Media Viewer: the open item's id (null = closed)
   const [viewerId, setViewerId] = useState<number | null>(null);
@@ -465,6 +467,8 @@ function App() {
     void listen<{ message: string }>("screenshot-failed", (event) => {
       setStatus(event.payload.message, 8000, { tone: "error" });
     }).then(keep);
+
+    void listen("ffmpeg-needed", () => setAskForFfmpeg(true)).then(keep);
 
     void listen<{ seconds?: number; vaultId?: number }>("replay-saved", (event) => {
       const secs = event.payload?.seconds;
@@ -1638,6 +1642,13 @@ You can restore it from the Recycle Bin.`,
             if (capture.vaultId != null) forgetThumbnails(capture.vaultId);
             void refresh();
           }}
+        />
+      )}
+
+      {askForFfmpeg && (
+        <VideoToolsDialog
+          recordKey={formatHotkeyShort(settings.hotkeyRecord)}
+          onClose={() => setAskForFfmpeg(false)}
         />
       )}
 

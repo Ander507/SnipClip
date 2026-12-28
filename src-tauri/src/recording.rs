@@ -382,26 +382,7 @@ pub fn recover_interrupted() -> Vec<Finished> {
 
 // ---------------------------------------------------------------- ffmpeg
 
-/// `auto_download` shells out to `ffmpeg -version` on every call, costing ~750 ms each time.
-/// Resolving the binary once per process keeps that off the front of every recording.
-pub(crate) fn ffmpeg_binary() -> Result<PathBuf, String> {
-    static READY: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
-    READY
-        .get_or_init(|| {
-            ffmpeg_sidecar::download::auto_download().map_err(|e| e.to_string())?;
-            Ok(ffmpeg_sidecar::paths::ffmpeg_path())
-        })
-        .clone()
-}
-
-/// Resolves ffmpeg on a background thread at app start so the first recording begins promptly.
-pub fn prewarm_encoder() {
-    thread::spawn(|| {
-        if let Err(error) = ffmpeg_binary() {
-            eprintln!("ffmpeg prewarm failed: {error}");
-        }
-    });
-}
+pub(crate) use crate::ffmpeg::binary as ffmpeg_binary;
 
 /// Reads a child's stderr to EOF on its own thread, keeping only the last ~8 KB
 /// for error reporting, so ffmpeg can never block on a full pipe.
@@ -955,7 +936,7 @@ mod tests {
     // The tests below record synthetic pictures through the real encoder.
 
     fn ffmpeg() -> PathBuf {
-        ffmpeg_sidecar::paths::ffmpeg_path()
+        crate::ffmpeg::find().expect("the tests need ffmpeg on PATH")
     }
 
     struct Dir(PathBuf);

@@ -245,7 +245,7 @@ mod tests {
     use super::*;
 
     fn ffmpeg() -> PathBuf {
-        ffmpeg_sidecar::paths::ffmpeg_path()
+        crate::ffmpeg::find().expect("the tests need ffmpeg on PATH")
     }
 
     struct Dir(PathBuf);

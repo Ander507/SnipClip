@@ -659,3 +659,27 @@ export function replayStatus(): Promise<ReplayStatus> {
 export function saveReplayClip(seconds?: number): Promise<ClipboardItem> {
   return invoke("save_replay_clip", { seconds: seconds ?? null });
 }
+
+export interface FfmpegStatus {
+  path: string | null;
+  /** SnipClip downloaded it itself. */
+  own: boolean;
+  canInstall: boolean;
+  version: string;
+  bytes: number;
+  /** Bytes so far while it downloads, else null. */
+  received: number | null;
+}
+
+export function ffmpegStatus(): Promise<FfmpegStatus> {
+  return invoke("ffmpeg_status");
+}
+
+/** Resolves once ffmpeg is checked and in place. */
+export function installFfmpeg(): Promise<void> {
+  return invoke("install_ffmpeg");
+}
+
+export function cancelFfmpegDownload(): Promise<void> {
+  return invoke("cancel_ffmpeg_download");
+}

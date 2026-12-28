@@ -72,6 +72,7 @@ import {
   type ThemePreference,
 } from "../lib/theme";
 import { BackupSettings } from "./BackupSettings";
+import { VideoToolsRow } from "./VideoTools";
 import { VaultPasswordSettings } from "./VaultPasswordSettings";
 import { ThemeEditor } from "./ThemeEditor";
 import { SelectDropdown } from "./SelectDropdown";
@@ -1846,6 +1847,7 @@ export function SettingsView({
           </label>
           {draft.replayEnabled && (
             <>
+              <VideoToolsRow onlyMissing />
               <HotkeyRow
                 label="Save replay"
                 hint="Default Ctrl + Shift + F10. Plays a short sound when the clip is saved"
@@ -2009,6 +2011,7 @@ export function SettingsView({
 
         <SettingsSection id="recording" query={search}>
           <SectionHeading icon={Video} title="Screen recording" />
+          <VideoToolsRow />
           <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-line bg-raised px-4 py-3">
             <div className="min-w-0">
               <span className="block text-[13px] text-fg-secondary">Show the mouse pointer</span>

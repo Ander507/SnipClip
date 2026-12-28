@@ -58,6 +58,13 @@
   - On the slow capture method (GDI) it looks for the fast one after 30 s, then less often, at most every 10 min. There is no instant check on unlock
   - Checked with the real supervisor and ffmpeg on a made-up picture. Also checked in the real app (test profile, sound off): 2560x1440 to 1920x1080 and back while buffering. Capture was back in 2 to 3 s each time, a save during the change worked (0.9 s), and the save afterwards joined all three parts into one even 2560x1440 clip (28 s of video, 8.8 s to save). Not checked: real sleep, locking the PC, real GDI capture, sound across a real restart
   - The audit's "every frame becomes its own segment" does not happen in the mode replay uses: ffmpeg repeats the last frame instead
+- [x] 10. Downloads: S6. `src-tauri/src/ffmpeg.rs`, `src/components/VideoTools.tsx`
+  - Nothing is downloaded at startup. The first recording without ffmpeg opens a question with size and source; Settings has the same button
+  - Fixed version 9.1 from GitHub, SHA-256 checked before anything is unpacked. To update it, see `package()` in `ffmpeg.rs`
+  - Order: SnipClip's own copy (`%LOCALAPPDATA%\\<app id>\\tools`), the one version 1 put next to the program, then PATH (absolute folders only). The last two are used unchecked, as before
+  - The text recognition models are no longer downloaded: unasked, unchecked, and their address answers 403. Windows' own text recognition stays; models already on disk are loaded only when needed
+  - `ffmpeg-sidecar` is gone
+  - Checked: 165 Rust tests (local web server), 47 interface checks. Not checked: the real 119 MB download, ffmpeg 9.1 itself, the question in the running app
 
 Known limits of step 1: folders under `backups` are never deleted automatically, and restoring an encrypted backup through the UI is covered by backend tests only.
 

@@ -6,6 +6,7 @@ mod clipboard;
 mod command_palette;
 mod commands;
 mod db;
+mod ffmpeg;
 mod hotkeys;
 mod klipy;
 #[cfg(target_os = "linux")]
@@ -145,6 +146,9 @@ pub fn run() {
             commands::finalize_screenshot,
             commands::close_screenshot_popup,
             commands::start_region_recording,
+            commands::ffmpeg_status,
+            commands::install_ffmpeg,
+            commands::cancel_ffmpeg_download,
             commands::stop_region_recording,
             commands::replay_status,
             status::app_status,
@@ -191,8 +195,9 @@ pub fn run() {
                 .expect("failed to resolve app data dir");
             app.manage(claim_library(&app_data));
 
-            recording::prewarm_encoder();
-            crate::ocr::prewarm();
+            if let Ok(dir) = app.path().app_local_data_dir() {
+                ffmpeg::set_tools_dir(dir.join("tools"));
+            }
 
             let backup::OpenedLibrary { db, locked: at_rest_locked, notice } =
                 match backup::open_library(&app_data) {

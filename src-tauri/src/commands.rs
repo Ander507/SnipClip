@@ -746,9 +746,43 @@ pub fn begin_snip(app: AppHandle, mode: Option<String>) -> Result<(), String> {
         request_recorder_stop(&app);
         return Ok(());
     }
+    if overlay_mode(mode.clone()) == "record" && asked_for_ffmpeg(&app) {
+        return Ok(());
+    }
     // Recover from a stuck overlay before starting again
     let _ = end_snip_session(&app, false);
     open_snipper(&app, overlay_mode(mode))
+}
+
+/// Without ffmpeg nothing can be recorded. Better to offer it now than after an area was chosen.
+fn asked_for_ffmpeg(app: &AppHandle) -> bool {
+    if cfg!(not(windows)) || crate::ffmpeg::find().is_some() {
+        return false;
+    }
+    let _ = show_main_window(app.clone());
+    let _ = app.emit("ffmpeg-needed", ());
+    true
+}
+
+#[tauri::command]
+pub fn ffmpeg_status() -> crate::ffmpeg::Status {
+    crate::ffmpeg::status()
+}
+
+/// Runs until ffmpeg is ready. Progress comes from `ffmpeg_status`.
+#[tauri::command]
+pub async fn install_ffmpeg(app: AppHandle) -> Result<(), String> {
+    blocking(crate::ffmpeg::install).await?;
+    // recordings cut off by a crash could not be finished without it
+    if !crate::recording::is_active() {
+        std::thread::spawn(move || recover_recordings(&app));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn cancel_ffmpeg_download() {
+    crate::ffmpeg::cancel();
 }
 
 fn open_snipper(app: &AppHandle, mode: &str) -> Result<(), String> {
@@ -1691,6 +1725,12 @@ pub async fn show_recorder_bar(
     if crate::recording::is_active() {
         crate::screenshot_popup::park_all_snipper_windows(&app);
         request_recorder_stop(&app);
+        return Ok(());
+    }
+    // the area picker can switch from screenshot to recording by itself
+    if crate::ffmpeg::find().is_none() {
+        crate::screenshot_popup::park_all_snipper_windows(&app);
+        asked_for_ffmpeg(&app);
         return Ok(());
     }
     crate::recorder_bar::show_recorder_bar(

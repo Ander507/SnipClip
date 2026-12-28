@@ -54,6 +54,13 @@ FAKE = r"""
     paste_item: () => ({ pasted: true, fallbackCopy: false }),
     transform_options: () => [],
     get_clipboard_paused: () => false,
+    ffmpeg_status: () => ({ own: false, canInstall: true, version: "9.1", bytes: 119467219, received: null, path: null, ...window.fake.ffmpeg }),
+    install_ffmpeg: async () => {
+      window.fake.ffmpeg = { received: 60000000 };
+      await sleep(900);
+      window.fake.ffmpeg = window.fake.failFfmpeg ? {} : { path: "C:/tools/ffmpeg.exe", own: true };
+      if (window.fake.failFfmpeg) throw window.fake.failFfmpeg;
+    },
     klipy_gifs: async ({ page }) => { await sleep(60); return gifs(page); },
   };
   const gifs = (page) => {
@@ -346,6 +353,34 @@ with sync_playwright() as p:
     page.wait_for_timeout(900)
     check("editor: a kept original is reported and the editor stays open",
           page.locator("[data-snip-editor]").get_by_text("It may still show what you hid").count() == 1)
+    page.close()
+
+    # Nothing is downloaded before the user says so
+    page = open_page()
+    page.wait_for_timeout(500)
+    check("ffmpeg: nothing is asked or downloaded at start",
+          page.get_by_role("dialog").count() == 0 and page.evaluate("fake.count('install_ffmpeg')") == 0)
+    page.evaluate("""fake.failFfmpeg = "not the one SnipClip expects"; fake.emit("ffmpeg-needed")""")
+    box = page.get_by_role("dialog", name="Recording needs ffmpeg")
+    box.wait_for()
+    check("ffmpeg: the question says how big and from where", "119 MB" in box.inner_text() and "GitHub" in box.inner_text())
+    box.get_by_role("button", name="Download").click()
+    page.wait_for_timeout(600)
+    check("ffmpeg: shows progress and can be cancelled",
+          "60 of 119 MB" in box.inner_text() and box.get_by_role("button", name="Cancel").count() == 1, box.inner_text()[-60:])
+    box.get_by_role("button", name="Try again").wait_for()
+    check("ffmpeg: a refused file is explained", box.get_by_role("alert").inner_text() == "not the one SnipClip expects")
+    page.evaluate("fake.failFfmpeg = null")
+    box.get_by_role("button", name="Try again").click()
+    page.get_by_role("dialog", name="Ready to record").wait_for()
+    page.get_by_role("button", name="Done").click()
+    check("ffmpeg: closes when ready", page.get_by_role("dialog").count() == 0)
+    page.close()
+    page = open_page()
+    page.evaluate("""fake.emit("ffmpeg-needed")""")
+    page.get_by_role("button", name="Not now").click()
+    check("ffmpeg: Not now downloads nothing",
+          page.get_by_role("dialog").count() == 0 and page.evaluate("fake.count('install_ffmpeg')") == 0)
     page.close()
 
     # Wayland takes screenshots outside the app, so a failure has to be told

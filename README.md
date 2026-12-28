@@ -226,7 +226,7 @@ npm run tauri dev
 
 Production build: `npm run tauri build`
 
-No environment variables or external database. FFmpeg is resolved/bundled via `ffmpeg-sidecar` for recording. The vault lives in your OS app-data directory.
+No environment variables or external database. Recording uses FFmpeg: SnipClip uses the one on your PC, or offers to download a fixed version and checks its SHA-256 before using it. The vault lives in your OS app-data directory.
 
 **Platform notes:** Everything works on Windows. On Linux, V2 has clipboard history and screenshots; recording, instant replay, OCR and direct paste are Windows only and hidden there. On desktops without global shortcuts, bind `snipclip --popup` and `snipclip --snip` in the system settings.
 
