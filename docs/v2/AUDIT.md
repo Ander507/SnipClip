@@ -130,9 +130,9 @@ If audio capture, screen capture or the final merge fails, the app deletes every
 | P3 (B9) | If another app holds the clipboard, the copy is dropped silently. The retry never runs | Traced; timing suspected | Retry with backoff |
 | P4 | Instant replay cannot be turned on when `Alt+F10` is taken, and saving the change fails. The NVIDIA App is the likely owner; that was not confirmed | **Observed** | Different default; register each hotkey separately |
 | P5 (B25) | One unavailable hotkey blocks saving all settings. `Alt+C` cannot be changed | Traced; same path as P4 | Save everything else and report the conflict |
-| P6 (C5) | Sleep or a clock change breaks the replay buffer and may crash the app | Buffer reproduced in part; crash suspected | Use a clock that never jumps; restart capture on wake |
-| P7 (C6) | Any capture restart, such as a display change, throws away the replay buffer. `replay.rs:403-410` | Traced | Keep and join the footage from before the restart |
-| P8 (C7) | Replay can stay on the slow fallback capture method | Logic traced; trigger suspected | Keep retrying the better method |
+| P6 (C5) | **Fixed on `v2`.** Sleep or a clock change breaks the replay buffer and may crash the app | Buffer reproduced in part; crash suspected | Use a clock that never jumps; restart capture on wake |
+| P7 (C6) | **Fixed on `v2`.** Any capture restart, such as a display change, throws away the replay buffer. `replay.rs:403-410` | Traced | Keep and join the footage from before the restart |
+| P8 (C7) | **Fixed on `v2`.** Replay can stay on the slow fallback capture method | Logic traced; trigger suspected | Keep retrying the better method |
 | P9 (C8) | Selecting a new region while recording makes the recording impossible to stop | Traced | Make the hotkey stop the recording |
 | P10 (C9) | Quitting while recording leaves unfinished files that never reach the library | Traced | Finish on exit; recover at startup |
 | P11 (C10) | Under load, recorded video runs short and drifts from its audio | Traced | Timestamp frames; use hardware encoding |

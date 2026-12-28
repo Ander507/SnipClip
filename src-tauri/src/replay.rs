@@ -19,6 +19,10 @@
 //! indices are tracked in `Shared::runs`; a save that reaches back across a rotation builds one
 //! intermediate mp4 per run (concat protocol) and joins them with the concat *demuxer*, which
 //! re-bases timestamps per file. A save inside a single run stays on the one-pass fast path.
+//!
+//! The same join bridges restarts nobody planned (display change, sleep, better capture method),
+//! so the footage from before them is kept. If the picture size or encoder changed in between,
+//! the parts are re-encoded to match, because one mp4 can't switch halfway.
 
 use crate::db::AppSettings;
 use crate::recording::{ffmpeg_binary, ffmpeg_command, recordings_dir, spawn_stderr_drain};
@@ -39,6 +43,11 @@ const SEGMENT_SECONDS: u32 = 1;
 const KEEP_MARGIN: u64 = 4;
 /// Restart ffmpeg this often (fresh T0). Must stay far below the ~26.5 h 33-bit PTS wrap.
 const ROTATE_AFTER: Duration = Duration::from_secs(6 * 60 * 60);
+/// A run counts as working once it lasted this long; broken ones exit sooner.
+const PROVEN_AFTER: Duration = Duration::from_secs(2);
+/// How soon, and at most how rarely, the slow capture method looks for the fast one.
+const RETRY_FAST_FIRST: Duration = Duration::from_secs(30);
+const RETRY_FAST_MAX: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReplayConfig {
@@ -97,6 +106,9 @@ pub struct ReplayStatus {
 enum Source {
     DdaGrab,
     GdiGrab,
+    /// A made-up picture instead of the screen: size, and seconds until ffmpeg exits.
+    #[cfg(test)]
+    Fake(&'static str, u32),
 }
 
 #[derive(Clone, Debug)]
@@ -117,20 +129,56 @@ impl Pipeline {
         };
         enc.to_string()
     }
+
+    fn source_label(&self) -> String {
+        match self.source {
+            Source::DdaGrab => "Desktop Duplication".into(),
+            Source::GdiGrab => "GDI (fallback)".into(),
+            #[cfg(test)]
+            Source::Fake(size, _) => size.into(),
+        }
+    }
 }
 
 struct Shared {
     stop: AtomicBool,
     saving: AtomicBool,
-    /// Start segment index of each ffmpeg run in the current seamless chain, ascending. Runs
-    /// are chained by proactive rotation; an unexpected restart begins a new chain (the gap in
-    /// footage is real, so a clip never spans it). Segment indices keep counting up across
-    /// runs, but every run uses its own timestamp clock.
+    /// First segment index of each ffmpeg run whose footage may still be used, ascending.
+    /// Segment indices keep counting up across runs, but every run uses its own timestamp clock.
     runs: Mutex<Vec<u64>>,
+    /// What each run records with, by its first segment. Runs that differ can't be joined as is.
+    formats: Mutex<Vec<(u64, String)>>,
+    /// When a working run was last seen.
+    alive: Mutex<Option<Instant>>,
     /// Held while the janitor checks `saving` and prunes, and while a save sets `saving`, so a
     /// prune can never start after a save has begun picking its segments.
     gate: Mutex<()>,
     status: Mutex<ReplayStatus>,
+}
+
+impl Shared {
+    fn new(config: &ReplayConfig) -> Self {
+        Self {
+            stop: AtomicBool::new(false),
+            saving: AtomicBool::new(false),
+            runs: Mutex::new(Vec::new()),
+            formats: Mutex::new(Vec::new()),
+            alive: Mutex::new(None),
+            gate: Mutex::new(()),
+            status: Mutex::new(ReplayStatus {
+                enabled: true,
+                seconds: config.seconds,
+                ..Default::default()
+            }),
+        }
+    }
+
+    /// Whether the buffered footage is still recent. It outlives a restart, but not a night's
+    /// sleep: nobody means yesterday by "the last 30 seconds".
+    fn footage_is_recent(&self) -> bool {
+        let limit = Duration::from_secs(self.status.lock().seconds.into());
+        self.alive.lock().is_some_and(|t| t.elapsed() <= limit)
+    }
 }
 
 struct Replay {
@@ -183,6 +231,8 @@ pub fn status() -> ReplayStatus {
         Some(r) => {
             let mut s = r.shared.status.lock().clone();
             s.saving = r.shared.saving.load(Ordering::SeqCst);
+            // A restart takes a second or two; what was recorded before it can still be saved
+            s.running |= r.shared.footage_is_recent();
             if s.running {
                 let first = r.shared.runs.lock().first().copied().unwrap_or(0);
                 let have = list_segments(&r.dir)
@@ -213,22 +263,22 @@ fn start(config: ReplayConfig) -> Replay {
     let _ = fs::create_dir_all(&dir);
     clear_segments(&dir);
     let _ = fs::remove_dir_all(dir.join(SAVE_TMP_DIR)); // left behind by a crashed save
-    let shared = Arc::new(Shared {
-        stop: AtomicBool::new(false),
-        saving: AtomicBool::new(false),
-        runs: Mutex::new(Vec::new()),
-        gate: Mutex::new(()),
-        status: Mutex::new(ReplayStatus {
-            enabled: true,
-            seconds: config.seconds,
-            ..Default::default()
-        }),
-    });
+    let shared = Arc::new(Shared::new(&config));
     let supervisor = {
         let (config, dir, shared) = (config.clone(), dir.clone(), shared.clone());
         thread::Builder::new()
             .name("replay-supervisor".into())
-            .spawn(move || supervise(config, dir, shared))
+            .spawn(move || {
+                let ffmpeg = match ffmpeg_binary() {
+                    Ok(p) => p,
+                    Err(e) => {
+                        set_status(&shared, |s| s.error = Some(format!("ffmpeg unavailable: {e}")));
+                        return;
+                    }
+                };
+                let probe = |sources: &[Source]| probe_pipeline(&ffmpeg, &config, sources, &shared.stop);
+                supervise(&ffmpeg, &config, &dir, &shared, probe, clocks, RETRY_FAST_FIRST)
+            })
             .ok()
     };
     Replay {
@@ -278,39 +328,80 @@ impl Run {
     }
 }
 
-fn supervise(config: ReplayConfig, dir: PathBuf, shared: Arc<Shared>) {
-    let ffmpeg = match ffmpeg_binary() {
-        Ok(p) => p,
-        Err(e) => {
-            set_status(&shared, |s| s.error = Some(format!("ffmpeg unavailable: {e}")));
-            return;
-        }
-    };
+/// The settable system clock, and time spent awake, both in µs.
+type Clocks = (u128, u64);
 
+fn clocks() -> Clocks {
+    let wall = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_micros())
+        .unwrap_or_default();
+    (wall, awake_us())
+}
+
+/// Time since boot without the time spent asleep. `Instant` includes sleep on Windows.
+#[cfg(windows)]
+fn awake_us() -> u64 {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn QueryUnbiasedInterruptTime(time: *mut u64) -> i32;
+    }
+    let mut time = 0u64; // 100 ns units
+    unsafe { QueryUnbiasedInterruptTime(&mut time) };
+    time / 10
+}
+
+#[cfg(not(windows))]
+fn awake_us() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_micros() as u64
+}
+
+/// Notices when the PC slept or its clock was set. Both timelines of a run follow the system
+/// clock, so a jump would land in the footage as one very long frame. Slow corrections by the
+/// time service are fine: sound and picture follow them together.
+#[derive(Clone, Copy)]
+struct ClockWatch(Clocks);
+
+impl ClockWatch {
+    fn jumped(&mut self, now: Clocks) -> bool {
+        let wall = now.0 as i128 - self.0 .0 as i128;
+        let awake = now.1 as i128 - self.0 .1 as i128;
+        self.0 = now;
+        (wall - awake).abs() > 250_000
+    }
+}
+
+/// Keeps one ffmpeg run going until told to stop. `probe` finds a working way to record with
+/// one of the given sources, `clocks` tells the time.
+fn supervise(
+    ffmpeg: &Path,
+    config: &ReplayConfig,
+    dir: &Path,
+    shared: &Shared,
+    probe: impl Fn(&[Source]) -> Option<Pipeline>,
+    clocks: impl Fn() -> Clocks,
+    retry_fast_first: Duration,
+) {
     // Probed lazily and again after repeated crashes: a probe that ran while the desktop was
     // unavailable (lock screen, UAC prompt, exclusive fullscreen) must not pin the whole
     // session to the slow fallback, or leave replay dead until the app restarts.
     let mut chosen: Option<Pipeline> = None;
     let mut failures = 0u32;
-    // The next run continues the previous one (proactive rotation) rather than following a crash.
-    let mut rotating = false;
+    // On the slow capture method: when to look for the fast one again.
+    let mut retry_fast = retry_fast_first;
+    let mut last_fast_try = Instant::now();
     while !shared.stop.load(Ordering::SeqCst) {
         let pipeline = match chosen.clone() {
             Some(p) => p,
-            None => match probe_pipeline(&ffmpeg, &config, &shared.stop) {
+            None => match probe(&[Source::DdaGrab, Source::GdiGrab]) {
                 Some(p) => {
-                    set_status(&shared, |s| {
-                        s.encoder = Some(p.label());
-                        s.source = Some(match p.source {
-                            Source::DdaGrab => "Desktop Duplication".into(),
-                            Source::GdiGrab => "GDI (fallback)".into(),
-                        });
-                    });
                     chosen = Some(p.clone());
+                    last_fast_try = Instant::now();
                     p
                 }
                 None => {
-                    set_status(&shared, |s| {
+                    set_status(shared, |s| {
                         s.running = false;
                         s.error =
                             Some("No working screen capture + encoder found — retrying".into())
@@ -323,12 +414,19 @@ fn supervise(config: ReplayConfig, dir: PathBuf, shared: Arc<Shared>) {
                 }
             },
         };
-        let start_index = list_segments(&dir).last().map(|i| i + 1).unwrap_or(0);
-        push_run(&mut shared.runs.lock(), start_index, rotating);
-        let mut run = match spawn_run(&ffmpeg, &config, &pipeline, &dir, start_index) {
+        let start_index = list_segments(dir).last().map(|i| i + 1).unwrap_or(0);
+        // Too long ago (the PC slept, capture kept failing) and the old footage is not wanted
+        push_run(&mut shared.runs.lock(), start_index, shared.footage_is_recent());
+        {
+            let mut formats = shared.formats.lock();
+            formats.retain(|(start, _)| *start < start_index && shared.runs.lock().contains(start));
+            formats.push((start_index, format!("{} {}", pipeline.source_label(), pipeline.encoder)));
+        }
+        let mut watch = ClockWatch(clocks());
+        let mut run = match spawn_run(ffmpeg, config, &pipeline, dir, start_index) {
             Ok(r) => r,
             Err(e) => {
-                set_status(&shared, |s| {
+                set_status(shared, |s| {
                     s.running = false;
                     s.error = Some(e);
                 });
@@ -339,14 +437,18 @@ fn supervise(config: ReplayConfig, dir: PathBuf, shared: Arc<Shared>) {
                 continue;
             }
         };
-        rotating = false;
-        set_status(&shared, |s| {
+        set_status(shared, |s| {
+            s.encoder = Some(pipeline.label());
+            s.source = Some(pipeline.source_label());
             s.running = true;
             s.error = None;
         });
         let started = Instant::now();
 
         let mut last_janitor = Instant::now();
+        let mut last_tick = Instant::now();
+        // First segment number not seen yet while the clock was still right.
+        let mut unseen = start_index;
         let exit = loop {
             if shared.stop.load(Ordering::SeqCst) {
                 break RunExit::Stopped;
@@ -354,13 +456,41 @@ fn supervise(config: ReplayConfig, dir: PathBuf, shared: Arc<Shared>) {
             if let Ok(Some(_)) = run.child.try_wait() {
                 break RunExit::Died;
             }
+            let mut next = unseen;
+            while dir.join(segment_name(next)).exists() {
+                next += 1;
+            }
+            // The long tick is for PCs that sleep without stopping the "awake" clock
+            if watch.jumped(clocks()) || last_tick.elapsed() > Duration::from_secs(10) {
+                break RunExit::ClockJumped;
+            }
+            unseen = next;
+            last_tick = Instant::now();
+            if started.elapsed() >= PROVEN_AFTER {
+                *shared.alive.lock() = Some(last_tick);
+            }
             // Deferred while a save runs; the wrap is ~20 h away so a short delay is harmless.
             if started.elapsed() >= ROTATE_AFTER && !shared.saving.load(Ordering::SeqCst) {
                 break RunExit::Rotate;
             }
             if last_janitor.elapsed() >= Duration::from_secs(2) {
                 last_janitor = Instant::now();
-                janitor(&dir, config.seconds as u64 + KEEP_MARGIN, &shared);
+                janitor(dir, config.seconds as u64 + KEEP_MARGIN, shared);
+            }
+            // The fast method can be missing for a moment only (lock screen, UAC prompt,
+            // exclusive fullscreen), so a healthy run on the slow one keeps looking for it.
+            if pipeline.source != Source::DdaGrab
+                && last_fast_try.elapsed() >= retry_fast
+                && !shared.saving.load(Ordering::SeqCst)
+            {
+                let found = probe(&[Source::DdaGrab]);
+                last_fast_try = Instant::now();
+                last_tick = last_fast_try;
+                if let Some(better) = found {
+                    retry_fast = retry_fast_first;
+                    break RunExit::Better(better);
+                }
+                retry_fast = (retry_fast * 2).min(RETRY_FAST_MAX);
             }
             thread::sleep(Duration::from_millis(200));
         };
@@ -368,10 +498,22 @@ fn supervise(config: ReplayConfig, dir: PathBuf, shared: Arc<Shared>) {
         let log = run.kill();
         match exit {
             RunExit::Stopped => break,
+            // Healthy restarts: no backoff, no failure counted. `running` stays true so a save
+            // in the ~1 s gap still serves the previous run.
             RunExit::Rotate => {
-                // Healthy restart: keep the chain, no backoff, no failure counted. `running`
-                // stays true so a save in the ~1 s gap still serves the previous run.
-                rotating = true;
+                failures = 0;
+                continue;
+            }
+            RunExit::Better(better) => {
+                chosen = Some(better);
+                failures = 0;
+                continue;
+            }
+            RunExit::ClockJumped => {
+                // Since the jump ffmpeg may have filled segment after segment with one frozen picture
+                for i in list_segments(dir).into_iter().filter(|i| *i >= unseen) {
+                    let _ = fs::remove_file(dir.join(segment_name(i)));
+                }
                 failures = 0;
                 continue;
             }
@@ -384,7 +526,7 @@ fn supervise(config: ReplayConfig, dir: PathBuf, shared: Arc<Shared>) {
         if failures >= 2 {
             chosen = None;
         }
-        set_status(&shared, |s| {
+        set_status(shared, |s| {
             s.running = false;
             s.error = Some(if tail.is_empty() {
                 "capture stopped unexpectedly — restarting".into()
@@ -396,17 +538,20 @@ fn supervise(config: ReplayConfig, dir: PathBuf, shared: Arc<Shared>) {
             break;
         }
     }
-    set_status(&shared, |s| s.running = false);
+    set_status(shared, |s| s.running = false);
 }
 
 enum RunExit {
     Stopped,
     Died,
     Rotate,
+    /// The PC slept or its clock was set.
+    ClockJumped,
+    /// The fast capture method works again.
+    Better(Pipeline),
 }
 
-/// Record the start of a run. `continues` = proactive rotation (same seamless chain); otherwise
-/// the chain restarts, because footage before an unexpected restart isn't contiguous.
+/// Record the start of a run. `continues` = the footage before it may still be used.
 fn push_run(runs: &mut Vec<u64>, start: u64, continues: bool) {
     if !continues {
         runs.clear();
@@ -488,6 +633,11 @@ fn video_input_args(
                 graph.push(',');
                 graph.push_str(f);
             }
+            (vec!["-f".into(), "lavfi".into(), "-i".into(), graph], Vec::new())
+        }
+        #[cfg(test)]
+        Source::Fake(size, seconds) => {
+            let graph = format!("testsrc=size={size}:rate={fps}:duration={seconds},realtime,{clock},format=yuv420p");
             (vec!["-f".into(), "lavfi".into(), "-i".into(), graph], Vec::new())
         }
         Source::GdiGrab => {
@@ -595,12 +745,17 @@ fn encoder_args(config: &ReplayConfig, encoder: &str) -> Vec<String> {
     args
 }
 
-fn probe_pipeline(ffmpeg: &Path, config: &ReplayConfig, stop: &AtomicBool) -> Option<Pipeline> {
+fn probe_pipeline(
+    ffmpeg: &Path,
+    config: &ReplayConfig,
+    sources: &[Source],
+    stop: &AtomicBool,
+) -> Option<Pipeline> {
     let native = config.target_height().is_none();
     let mut candidates = Vec::new();
-    for source in [Source::DdaGrab, Source::GdiGrab] {
+    for source in sources {
         for encoder in ["h264_nvenc", "h264_amf", "h264_qsv", "libx264"] {
-            let gpu_frames = source == Source::DdaGrab
+            let gpu_frames = *source == Source::DdaGrab
                 && native
                 && matches!(encoder, "h264_nvenc" | "h264_amf");
             candidates.push(Pipeline {
@@ -643,10 +798,7 @@ fn spawn_run(
     dir: &Path,
     start_index: u64,
 ) -> Result<Run, String> {
-    let t0_wall = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_micros();
+    let t0_wall = clocks().0;
     let mut args: Vec<String> = vec!["-hide_banner".into(), "-loglevel".into(), "error".into()];
     let (input, filter) = video_input_args(config, pipeline, Some(t0_wall));
     args.extend(input);
@@ -718,12 +870,14 @@ fn spawn_run(
 /// Feeds ffmpeg sound locked to the wall clock since `t0_us` (unix µs, the same clock ffmpeg's
 /// `RTCTIME` uses for the video, so they can't drift).
 fn audio_pump(mut stdin: ChildStdin, t0_us: u128, stop: Arc<AtomicBool>) {
+    let watch = std::cell::Cell::new((ClockWatch(clocks()), false));
     let elapsed = || {
-        let now_us = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_micros())
-            .unwrap_or(t0_us);
-        Some(Duration::from_micros(now_us.saturating_sub(t0_us) as u64))
+        let now = clocks();
+        let (mut clock, mut jumped) = watch.get();
+        jumped |= clock.jumped(now);
+        watch.set((clock, jumped));
+        // After a jump: write nothing (it would be hours of silence), the run is about to end
+        (!jumped).then(|| Duration::from_micros(now.0.saturating_sub(t0_us) as u64))
     };
     // an error only means ffmpeg went away, which the supervisor handles
     let _ = crate::system_audio::pump(&mut stdin, elapsed, &stop, crate::system_audio::AudioSource::open);
@@ -869,9 +1023,7 @@ fn clip_seconds(asked: Option<u32>, buffer: u32) -> u32 {
 /// Blocking: waits up to ~2.5 s for the current segment to close, then writes the mp4.
 /// `asked` keeps only the last so many seconds; `None` saves the whole buffer.
 pub fn save_clip(asked: Option<u32>) -> Result<SavedClip, String> {
-    use std::ffi::OsString;
-
-    let (dir, shared, seconds) = {
+    let (dir, shared, config) = {
         let guard = REPLAY.lock();
         let r = guard
             .as_ref()
@@ -879,10 +1031,22 @@ pub fn save_clip(asked: Option<u32>) -> Result<SavedClip, String> {
         (
             r.dir.clone(),
             r.shared.clone(),
-            clip_seconds(asked, r.config.seconds),
+            r.config.clone(),
         )
     };
-    if !shared.status.lock().running {
+    save_from(&ffmpeg_binary()?, &dir, &shared, &config, asked, &recordings_dir()?)
+}
+
+fn save_from(
+    ffmpeg: &Path,
+    dir: &Path,
+    shared: &Arc<Shared>,
+    config: &ReplayConfig,
+    asked: Option<u32>,
+    out_dir: &Path,
+) -> Result<SavedClip, String> {
+    let seconds = clip_seconds(asked, config.seconds);
+    if !shared.status.lock().running && !shared.footage_is_recent() {
         return Err("Instant replay isn't running yet".into());
     }
     {
@@ -894,15 +1058,16 @@ pub fn save_clip(asked: Option<u32>) -> Result<SavedClip, String> {
     }
     let _saving = SavingGuard(shared.clone());
 
-    let newest = *list_segments(&dir)
+    let newest = *list_segments(dir)
         .last()
         .ok_or_else(|| "Nothing buffered yet".to_string())?;
 
     // Include the moment the hotkey was pressed: wait for the open segment to finish.
     let deadline = Instant::now() + Duration::from_millis(2500);
     let mut last_complete = newest.checked_sub(1);
-    while Instant::now() < deadline {
-        if list_segments(&dir).last().is_some_and(|n| *n > newest) {
+    // While capture restarts, that segment never will.
+    while Instant::now() < deadline && shared.status.lock().running {
+        if list_segments(dir).last().is_some_and(|n| *n > newest) {
             last_complete = Some(newest);
             break;
         }
@@ -911,7 +1076,7 @@ pub fn save_clip(asked: Option<u32>) -> Result<SavedClip, String> {
     let last_complete = last_complete.ok_or_else(|| "Nothing buffered yet".to_string())?;
 
     let runs = shared.runs.lock().clone();
-    let existing = list_segments(&dir);
+    let existing = list_segments(dir);
     let groups = select_segments(
         &runs,
         last_complete,
@@ -923,8 +1088,7 @@ pub fn save_clip(asked: Option<u32>) -> Result<SavedClip, String> {
         return Err("Nothing buffered yet".into());
     }
 
-    let out_dir = recordings_dir()?;
-    fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
     let mut output = out_dir.join(format!("SnipClip Replay {stamp}.mp4"));
     let mut n = 2;
@@ -933,81 +1097,111 @@ pub fn save_clip(asked: Option<u32>) -> Result<SavedClip, String> {
         n += 1;
     }
 
-    let ffmpeg = ffmpeg_binary()?;
-    let finish = |res: Result<(), String>| -> Result<(), String> {
-        if res.is_err() {
-            let _ = fs::remove_file(&output);
-        }
-        res
+    let formats = shared.formats.lock().clone();
+    let format_of = |group: &Vec<u64>| {
+        let run = formats.iter().rev().find(|(start, _)| *start <= group[0]);
+        run.map(|(_, format)| format.clone())
     };
-    // Relative names + current_dir keeps the command line short even for 600 segments.
-    if groups.len() == 1 {
-        // Fast path: the whole clip is inside one run (one clock), one lossless pass.
-        let args: Vec<OsString> = vec![
-            "-i".into(),
-            concat_input(&groups[0]).into(),
-            "-map".into(),
-            "0".into(),
-            "-c".into(),
-            "copy".into(),
-            "-movflags".into(),
-            "+faststart".into(),
-            "-y".into(),
-            output.clone().into(),
-        ];
-        finish(run_ffmpeg(&ffmpeg, &dir, &args))?;
-    } else {
-        // The clip reaches back across a rotation: each run has its own timestamp clock, so
-        // first remux each run to its own mp4, then join them with the concat demuxer, which
-        // re-bases timestamps per file.
-        let tmp = dir.join(SAVE_TMP_DIR);
-        let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-        let _tmp_guard = TempDir(tmp.clone());
-        let mut list = String::new();
-        for (i, group) in groups.iter().enumerate() {
-            let part = format!("part_{i}.mp4");
-            let args: Vec<OsString> = vec![
-                "-i".into(),
-                concat_input(group).into(),
-                "-map".into(),
-                "0".into(),
-                "-c".into(),
-                "copy".into(),
-                "-y".into(),
-                format!("{SAVE_TMP_DIR}/{part}").into(),
-            ];
-            finish(run_ffmpeg(&ffmpeg, &dir, &args))?;
-            list.push_str(&format!("file '{part}'\n"));
-        }
-        fs::write(tmp.join("list.txt"), list).map_err(|e| e.to_string())?;
-        let args: Vec<OsString> = vec![
-            "-f".into(),
-            "concat".into(),
-            "-safe".into(),
-            "0".into(),
-            "-i".into(),
-            "list.txt".into(),
-            "-map".into(),
-            "0".into(),
-            "-c".into(),
-            "copy".into(),
-            "-movflags".into(),
-            "+faststart".into(),
-            "-y".into(),
-            output.clone().into(),
-        ];
-        finish(run_ffmpeg(&ffmpeg, &tmp, &args))?;
+    let alike = groups.windows(2).all(|g| format_of(&g[0]) == format_of(&g[1]));
+    if let Err(e) = write_clip(ffmpeg, dir, &groups, alike, config, &output) {
+        let _ = fs::remove_file(&output);
+        return Err(e);
     }
-    let (width, height) = crate::video_edit::media_info(&ffmpeg, &output)
-        .map(|i| (i.width, i.height))
-        .unwrap_or((0, 0));
+    let (width, height, seconds) = crate::video_edit::media_info(ffmpeg, &output)
+        .map(|i| (i.width, i.height, i.seconds.round() as u32))
+        .unwrap_or((0, 0, total as u32 * SEGMENT_SECONDS));
     Ok(SavedClip {
         path: output,
         width,
         height,
-        seconds: total as u32 * SEGMENT_SECONDS,
+        seconds,
     })
+}
+
+/// Joins the segments of one or more runs into `output`. `alike`: all runs were recorded the
+/// same way, so their footage can be copied as is if the picture size matches too.
+fn write_clip(
+    ffmpeg: &Path,
+    dir: &Path,
+    groups: &[Vec<u64>],
+    alike: bool,
+    config: &ReplayConfig,
+    output: &Path,
+) -> Result<(), String> {
+    use std::ffi::OsString;
+    fn args(list: &[&str]) -> Vec<OsString> {
+        list.iter().map(OsString::from).collect()
+    }
+    let copy_to = |mut a: Vec<OsString>| {
+        a.extend(args(&["-map", "0", "-c", "copy", "-movflags", "+faststart", "-y"]));
+        a.push(output.into());
+        a
+    };
+    // Relative names + current_dir keeps the command line short even for 600 segments.
+    if let [group] = groups {
+        // Fast path: the whole clip is inside one run (one clock), one lossless pass.
+        return run_ffmpeg(ffmpeg, dir, &copy_to(args(&["-i", &concat_input(group)])));
+    }
+
+    // Each run has its own timestamp clock, so first remux each run to its own mp4, then join
+    // them with the concat demuxer, which re-bases timestamps per file.
+    let tmp = dir.join(SAVE_TMP_DIR);
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    let _tmp_guard = TempDir(tmp.clone());
+    let mut list = String::new();
+    let mut sizes = Vec::new();
+    for (i, group) in groups.iter().enumerate() {
+        let part = format!("part_{i}.mp4");
+        let to = format!("{SAVE_TMP_DIR}/{part}");
+        run_ffmpeg(ffmpeg, dir, &args(&["-i", &concat_input(group), "-map", "0", "-c", "copy", "-y", &to]))?;
+        let info = crate::video_edit::media_info(ffmpeg, &tmp.join(&part))?;
+        sizes.push((info.width, info.height));
+        list.push_str(&format!("file '{part}'\n"));
+    }
+    if alike && sizes.windows(2).all(|s| s[0] == s[1]) {
+        fs::write(tmp.join("list.txt"), list).map_err(|e| e.to_string())?;
+        return run_ffmpeg(ffmpeg, &tmp, &copy_to(args(&["-f", "concat", "-safe", "0", "-i", "list.txt"])));
+    }
+
+    // The runs differ: fit all of them into the size most of the clip has, and encode once more.
+    let longest = (0..groups.len()).max_by_key(|&i| groups[i].len()).unwrap_or(0);
+    let (w, h) = (sizes[longest].0 & !1, sizes[longest].1 & !1);
+    let mut a = Vec::new();
+    let (mut graph, mut inputs) = (String::new(), String::new());
+    for i in 0..groups.len() {
+        a.extend(args(&["-i", &format!("part_{i}.mp4")]));
+        graph.push_str(&format!(
+            "[{i}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,\
+             setsar=1,fps={},format=yuv420p[v{i}];",
+            config.fps
+        ));
+        inputs.push_str(&format!("[v{i}]"));
+        if config.audio {
+            inputs.push_str(&format!("[{i}:a]"));
+        }
+    }
+    let (n, sound) = (groups.len(), u8::from(config.audio));
+    graph.push_str(&format!("{inputs}concat=n={n}:v=1:a={sound}[v]"));
+    if config.audio {
+        graph.push_str("[a]");
+    }
+    a.extend(args(&["-filter_complex", &graph, "-map", "[v]"]));
+    if config.audio {
+        a.extend(args(&["-map", "[a]", "-c:a", "aac", "-b:a", "160k"]));
+    }
+    let mut last = Err("Saving clip failed".to_string());
+    for encoder in ["h264_nvenc", "h264_amf", "h264_qsv", "libx264"] {
+        let mut a = a.clone();
+        a.extend(encoder_args(config, encoder).into_iter().map(OsString::from));
+        a.extend(args(&["-movflags", "+faststart", "-y"]));
+        a.push(output.into());
+        last = run_ffmpeg(ffmpeg, &tmp, &a);
+        if last.is_ok() {
+            break;
+        }
+    }
+    last
 }
 
 #[cfg(test)]
@@ -1159,5 +1353,216 @@ mod tests {
         let args = gdi_rect_args(&rect(0, 0, 1367, 769, true)).unwrap();
         assert_eq!(args[5], "1366x768");
         assert!(gdi_rect_args(&rect(0, 0, 1, 1080, true)).is_none());
+    }
+
+    #[test]
+    fn sleep_and_clock_changes_are_noticed_but_slow_corrections_are_not() {
+        const S: u64 = 1_000_000;
+        let mut w = ClockWatch((1_000 * S as u128, 10 * S));
+        assert!(!w.jumped((1_000 * S as u128 + 200_000, 10 * S + 215_000)));
+        assert!(!w.jumped((1_060 * S as u128, 70 * S))); // a slow tick
+        assert!(w.jumped((4_660 * S as u128, 70 * S + 200_000)), "slept an hour");
+        assert!(!w.jumped((4_660 * S as u128 + 200_000, 70 * S + 400_000)));
+        assert!(w.jumped((1_060 * S as u128, 70 * S + 600_000)), "clock set back");
+    }
+
+    struct Rig {
+        dir: PathBuf,
+        config: ReplayConfig,
+        shared: Arc<Shared>,
+        thread: Option<JoinHandle<()>>,
+        /// One at a time: they run in real time, and so do the recording tests beside them.
+        _turn: parking_lot::MutexGuard<'static, ()>,
+    }
+
+    static TURN: Mutex<()> = Mutex::new(());
+
+    impl Rig {
+        /// Runs the real supervisor and the real ffmpeg on a made-up picture.
+        fn start(
+            name: &str,
+            seconds: u32,
+            probe: impl Fn(&[Source]) -> Option<Pipeline> + Send + 'static,
+            clocks: impl Fn() -> Clocks + Send + 'static,
+        ) -> Self {
+            let turn = TURN.lock();
+            let dir = std::env::temp_dir().join(format!("snipclip-replay-test-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let config = ReplayConfig {
+                seconds,
+                fps: 30,
+                quality: "low".into(),
+                resolution: "native".into(),
+                monitor: 0,
+                audio: false,
+            };
+            let shared = Arc::new(Shared::new(&config));
+            let thread = {
+                let (dir, config, shared) = (dir.clone(), config.clone(), shared.clone());
+                thread::spawn(move || {
+                    let ffmpeg = Path::new("ffmpeg");
+                    supervise(ffmpeg, &config, &dir, &shared, probe, clocks, Duration::from_secs(7))
+                })
+            };
+            Rig { dir, config, shared, thread: Some(thread), _turn: turn }
+        }
+
+        fn wait(&self, what: &str, done: impl Fn(&Self) -> bool) {
+            let end = Instant::now() + Duration::from_secs(25);
+            while !done(self) {
+                assert!(Instant::now() < end, "timed out waiting for {what}");
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+
+        /// Whether run number `n` (from 0) has `segments` segments.
+        fn run_has(&self, n: usize, segments: u64) -> bool {
+            let start = self.shared.runs.lock().get(n).copied();
+            start.is_some_and(|s| list_segments(&self.dir).last().is_some_and(|l| *l >= s + segments))
+        }
+
+        fn save(&self) -> (SavedClip, f64) {
+            let ffmpeg = Path::new("ffmpeg");
+            let clip = save_from(ffmpeg, &self.dir, &self.shared, &self.config, None, &self.dir).unwrap();
+            let info = crate::video_edit::media_info(ffmpeg, &clip.path).unwrap();
+            (clip, info.seconds)
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            self.shared.stop.store(true, Ordering::SeqCst);
+            let _ = self.thread.take().map(JoinHandle::join);
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn fake(size: &'static str, seconds: u32) -> Pipeline {
+        Pipeline { source: Source::Fake(size, seconds), encoder: "libx264", gpu_frames: false }
+    }
+
+    #[test]
+    fn footage_from_before_a_restart_is_saved_too() {
+        // ffmpeg exits after 5 s, like on a display change, and is started again
+        let rig = Rig::start("restart", 30, |_| Some(fake("320x180", 5)), clocks);
+        rig.wait("the second run", |r| r.run_has(1, 2));
+        let restart = rig.shared.runs.lock()[1];
+        let (_, seconds) = rig.save();
+        // All of the first run but its last, cut off piece, and at least two of the second
+        assert!(seconds > restart as f64 + 0.5, "{seconds}, restarted after {restart}");
+    }
+
+    #[test]
+    fn a_clip_can_be_saved_while_capture_restarts() {
+        let calls = std::sync::atomic::AtomicU32::new(0);
+        let probe = move |_: &[Source]| {
+            (calls.fetch_add(1, Ordering::SeqCst) == 0).then(|| fake("320x180", 5))
+        };
+        let rig = Rig::start("gap", 30, probe, clocks);
+        rig.wait("footage", |r| r.run_has(0, 3));
+        rig.wait("the restart", |r| !r.shared.status.lock().running);
+        assert!(rig.save().0.seconds >= 3);
+    }
+
+    #[test]
+    fn a_new_screen_size_keeps_the_old_footage() {
+        let calls = std::sync::atomic::AtomicU32::new(0);
+        let probe = move |_: &[Source]| {
+            let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
+            Some(if first { Pipeline { source: Source::Fake("320x180", 60), ..fake("", 0) } } else { fake("640x480", 60) })
+        };
+        // the search for a faster method finds the second one, which restarts
+        let rig = Rig::start("size", 30, probe, clocks);
+        rig.wait("the second run", |r| r.run_has(1, 1));
+        let (clip, seconds) = rig.save();
+        assert_eq!((clip.width, clip.height), (320, 180), "the size most of the clip has");
+        assert!(seconds > rig.shared.runs.lock()[1] as f64, "{seconds}");
+    }
+
+    fn make_segments(dir: &Path, first: u64, size: &str) {
+        let config = ReplayConfig::from_settings(&AppSettings::default());
+        let video = format!("testsrc=size={size}:rate=60:duration=4,format=yuv420p");
+        let ok = std::process::Command::new("ffmpeg")
+            .current_dir(dir)
+            .args(["-loglevel", "error", "-f", "lavfi", "-i", &video])
+            .args(["-f", "lavfi", "-i", "sine=duration=4", "-copyts"])
+            .args(encoder_args(&config, "libx264"))
+            .args(["-c:a", "aac", "-f", "segment", "-segment_time", "1", "-segment_format", "mpegts"])
+            .args(["-segment_start_number", &first.to_string(), "s_%08d.ts"])
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    }
+
+    fn scratch(name: &str) -> TempDir {
+        let dir = std::env::temp_dir().join(format!("snipclip-replay-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+
+    #[test]
+    fn runs_with_different_sizes_become_one_even_clip_with_sound() {
+        let dir = scratch("join");
+        make_segments(&dir.0, 0, "320x180");
+        make_segments(&dir.0, 10, "640x480");
+        let config = ReplayConfig::from_settings(&AppSettings::default());
+        assert!(config.audio);
+        let out = dir.0.join("out.mp4");
+        let ffmpeg = Path::new("ffmpeg");
+        write_clip(ffmpeg, &dir.0, &[all(0, 3), all(10, 12)], true, &config, &out).unwrap();
+        let info = crate::video_edit::media_info(ffmpeg, &out).unwrap();
+        assert!(info.has_audio && (info.seconds - 7.0).abs() < 0.3, "{}", info.seconds);
+        let frames = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v", "-show_entries", "frame=width,height", "-of", "csv=p=0"])
+            .arg(&out)
+            .output()
+            .unwrap();
+        let frames = String::from_utf8_lossy(&frames.stdout).to_string();
+        assert!(frames.lines().count() > 400);
+        assert!(frames.lines().all(|l| l.starts_with("320,180")), "the size changes halfway");
+    }
+
+    #[test]
+    fn the_fast_capture_method_is_picked_up_when_it_returns() {
+        // The first search finds only the slow one; asked for just the fast one later, it works
+        let probe = |sources: &[Source]| {
+            Some(if sources.contains(&Source::GdiGrab) { fake("320x180", 60) } else { fake("322x180", 60) })
+        };
+        let rig = Rig::start("better", 30, probe, clocks);
+        rig.wait("the fast method", |r| r.shared.status.lock().source.as_deref() == Some("322x180"));
+        assert_eq!(rig.shared.runs.lock().len(), 2, "the footage so far is kept");
+    }
+
+    #[test]
+    fn sleep_starts_a_new_run_and_long_sleep_drops_the_old_footage() {
+        for (name, buffer, nap, kept) in [("nap", 30, 0, true), ("night", 5, 6, false)] {
+            let slept = Arc::new(AtomicBool::new(false));
+            let clock = {
+                let slept = slept.clone();
+                move || {
+                    let (wall, awake) = clocks();
+                    if slept.load(Ordering::SeqCst) { (wall + 3_600_000_000, awake) } else { (wall, awake) }
+                }
+            };
+            let rig = Rig::start(name, buffer, |_| Some(fake("320x180", 60)), clock);
+            rig.wait("footage", |r| r.run_has(0, 4));
+            if nap > 0 {
+                // as if the last sign of life was before the sleep
+                let long_ago = Instant::now().checked_sub(Duration::from_secs(nap));
+                let end = Instant::now() + Duration::from_millis(500);
+                slept.store(true, Ordering::SeqCst);
+                while Instant::now() < end {
+                    *rig.shared.alive.lock() = long_ago;
+                    thread::sleep(Duration::from_millis(1));
+                }
+            } else {
+                slept.store(true, Ordering::SeqCst);
+            }
+            let first = 0;
+            rig.wait("a new run", |r| r.shared.runs.lock().last().is_some_and(|s| *s > first));
+            assert_eq!(rig.shared.runs.lock().contains(&first), kept, "{name}");
+        }
     }
 }

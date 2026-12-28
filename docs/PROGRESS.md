@@ -52,6 +52,12 @@
   - The preview in the corner after a screenshot no longer takes the keyboard. Not checked in the running app. The Linux build is not checked after these changes
   - Unexplained: in one of 6 test runs, the entry for what was on the clipboard at startup was gone a few seconds later. Not seen again in 5 more runs, and no delete call was found. Watch for it
   - Known limits: Windows own clipboard history (Win+V), files under `backups`, and second entries that version 1 already made can still hold the original
+- [x] 9. Instant replay: P6, P7, P8. `src-tauri/src/replay.rs`
+  - After sleep or a clock change a new ffmpeg run starts, and the sound no longer fills the gap with hours of silence. Footage older than the buffer length is dropped
+  - Footage from before a restart is kept and joined, and a clip can be saved while capture restarts. If the picture size or encoder changed, the clip is encoded again to match, which takes longer
+  - On the slow capture method (GDI) it looks for the fast one after 30 s, then less often, at most every 10 min. There is no instant check on unlock
+  - Checked with the real supervisor and ffmpeg on a made-up picture. Not checked: real sleep, a real display change, locking the PC, real GDI capture
+  - The audit's "every frame becomes its own segment" does not happen in the mode replay uses: ffmpeg repeats the last frame instead
 
 Known limits of step 1: folders under `backups` are never deleted automatically, and restoring an encrypted backup through the UI is covered by backend tests only.
 
