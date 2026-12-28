@@ -89,7 +89,7 @@ interface Props {
   initialSection?: string | null;
 }
 
-type CaptureTarget = "clipboard" | "snip" | "record" | "dock" | "replay" | null;
+type CaptureTarget = "clipboard" | "snip" | "record" | "dock" | "palette" | "replay" | null;
 
 const TAB_ORDER: { id: Category; label: string }[] = [
   { id: "all", label: "All" },
@@ -179,7 +179,6 @@ function normalizeAccel(accel: string): string {
 }
 
 /** The quick-paste palette's key is fixed, so no global hotkey may take it. */
-const PALETTE_HOTKEY = "Alt+C";
 
 function matchesSettingsQuery(query: string, keywords: string): boolean {
   const q = query.trim().toLowerCase();
@@ -397,6 +396,8 @@ function isDirty(a: AppSettings, b: AppSettings) {
     a.hotkeySnip !== b.hotkeySnip ||
     a.hotkeyRecord !== b.hotkeyRecord ||
     a.hotkeyDock !== b.hotkeyDock ||
+    a.hotkeyPalette !== b.hotkeyPalette ||
+    a.ignorePasswordManagers !== b.ignorePasswordManagers ||
     a.clearOnBoot !== b.clearOnBoot ||
     a.clearInterval !== b.clearInterval ||
     a.launchAtStartup !== b.launchAtStartup ||
@@ -659,6 +660,7 @@ export function SettingsView({
         ["Screen recorder", d.hotkeyRecord],
         ["Clipboard popup", d.hotkeyDock],
         ["Save replay", d.replayHotkey],
+        ["Clipboard popup, second shortcut", d.hotkeyPalette],
       ];
       const own: Record<Exclude<CaptureTarget, null>, number> = {
         clipboard: 0,
@@ -666,15 +668,11 @@ export function SettingsView({
         record: 2,
         dock: 3,
         replay: 4,
+        palette: 5,
       };
-      let conflict: string | null = null;
-      if (normalizeAccel(PALETTE_HOTKEY) === norm) conflict = `the quick paste palette (${PALETTE_HOTKEY})`;
-      else {
-        const hit = others.find(([, other], i) => i !== own[target] && normalizeAccel(other) === norm);
-        if (hit) conflict = `"${hit[0]}"`;
-      }
-      if (conflict) {
-        setHotkeyError({ target, message: `${displayHotkey(accel)} is already used by ${conflict}` });
+      const hit = others.find(([, other], i) => i !== own[target] && normalizeAccel(other) === norm);
+      if (hit) {
+        setHotkeyError({ target, message: `${displayHotkey(accel)} is already used by "${hit[0]}"` });
         return;
       }
     }
@@ -683,6 +681,7 @@ export function SettingsView({
       if (target === "clipboard") return { ...prev, hotkeyClipboard: accel };
       if (target === "record") return { ...prev, hotkeyRecord: accel };
       if (target === "dock") return { ...prev, hotkeyDock: accel };
+      if (target === "palette") return { ...prev, hotkeyPalette: accel };
       if (target === "replay") return { ...prev, replayHotkey: accel };
       return { ...prev, hotkeySnip: accel };
     });
@@ -1402,6 +1401,21 @@ export function SettingsView({
               temporarily.
             </p>
           </div>
+          <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-line bg-raised px-4 py-3">
+            <div className="min-w-0">
+              <span className="block text-[13px] text-fg-secondary">Skip password managers</span>
+              <span className="text-[11px] text-fg-muted">
+                Never saves copies from 1Password, Bitwarden, KeePass and similar apps. Copies that
+                any app marks as private are always skipped.
+              </span>
+            </div>
+            <Switch
+              checked={draft.ignorePasswordManagers}
+              onChange={(v) =>
+                setDraft((prev) => (prev ? { ...prev, ignorePasswordManagers: v } : prev))
+              }
+            />
+          </label>
           <div className="space-y-3 rounded-lg border border-line bg-raised px-4 py-3">
             {draft.ignoreList.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
@@ -1580,12 +1594,21 @@ export function SettingsView({
           </div>
           <HotkeyRow
             label="Clipboard popup (Win+V style)"
-            hint="Default Ctrl + Shift + D — floating history over any app (same panel as Alt+C)"
+            hint="Default Ctrl + Shift + D. Opens your recent copies over any app"
             value={draft.hotkeyDock}
             active={capturing === "dock"}
             error={hotkeyError?.target === "dock" ? hotkeyError.message : undefined}
             onCapture={() => startCapture("dock")}
             onCancel={() => cancelCapture("dock")}
+          />
+          <HotkeyRow
+            label="Clipboard popup, second shortcut"
+            hint="Default Alt + C. Opens the same popup"
+            value={draft.hotkeyPalette}
+            active={capturing === "palette"}
+            error={hotkeyError?.target === "palette" ? hotkeyError.message : undefined}
+            onCapture={() => startCapture("palette")}
+            onCancel={() => cancelCapture("palette")}
           />
           <div className="flex flex-wrap gap-2 px-1">
             {DOCK_HOTKEY_PRESETS.map((preset) => (
@@ -1637,7 +1660,8 @@ export function SettingsView({
               <span className="block text-[13px] text-fg-secondary">Start in compact dock</span>
               <span className="text-[11px] text-fg-muted">
                 Slim vault window (pins + last 10). For a floating Win+V popup over other apps, use{" "}
-                <span className="font-mono">Ctrl+Shift+D</span> or <span className="font-mono">Alt+C</span>.
+                <span className="font-mono">{displayHotkey(draft.hotkeyDock)}</span> or{" "}
+                <span className="font-mono">{displayHotkey(draft.hotkeyPalette)}</span>.
               </span>
             </div>
             <Switch
@@ -1687,7 +1711,8 @@ export function SettingsView({
 
         <SettingsSection id="popup" query={search}>
           <SectionHeading icon={PanelBottom} title="Clipboard popup">
-            The floating history from Alt+C / {displayHotkey(draft.hotkeyDock)}. Applies when you
+            The floating history from {displayHotkey(draft.hotkeyPalette)} /{" "}
+            {displayHotkey(draft.hotkeyDock)}. Applies when you
             save.
           </SectionHeading>
           <div className="rounded-lg border border-line bg-raised">
@@ -2016,8 +2041,9 @@ export function SettingsView({
             <div className="min-w-0">
               <span className="block text-[13px] text-fg-secondary">Translate copied text</span>
               <span className="text-[11px] text-fg-muted">
-                Off by default. Uses an online translator (MyMemory). Skips links, code-like
-                text, and text already in the target language. Needs network.
+                Off by default. Sends the start of each text you copy (up to 450 characters) to
+                MyMemory, an online translator. Links, code and anything that looks like a
+                password, code or address are not sent.
               </span>
             </div>
             <Switch

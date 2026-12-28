@@ -2,12 +2,12 @@ use crate::db::{Database, ItemMeta};
 use arboard::{Clipboard, ImageData};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use image::{imageops, ImageBuffer, Rgba};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 static MONITORING: AtomicBool = AtomicBool::new(false);
@@ -16,6 +16,9 @@ static MAIN_UI_VISIBLE: AtomicBool = AtomicBool::new(true);
 static SUPPRESS_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 /// Set after history clear — monitor should resync seen clipboard without re-inserting.
 static RESYNC_SEEN: AtomicBool = AtomicBool::new(false);
+/// The system tells us about changes, so there is no need to keep looking.
+static LISTENING: AtomicBool = AtomicBool::new(false);
+static IGNORE_PASSWORD_MANAGERS: AtomicBool = AtomicBool::new(true);
 static CLIPBOARD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static IGNORE_LIST: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 
@@ -61,26 +64,31 @@ pub fn is_paused() -> bool {
 }
 
 /// After clearing the vault, forget “already seen” clipboard so future copies are stored again.
-/// The next poll only resyncs seen hashes (no re-insert of whatever is currently on the clipboard).
+/// The monitor then only resyncs seen hashes (no re-insert of whatever is currently on the clipboard).
 pub fn resync_seen_clipboard() {
     RESYNC_SEEN.store(true, Ordering::SeqCst);
+    wake_monitor();
 }
 
 pub fn set_main_ui_visible(visible: bool) {
     MAIN_UI_VISIBLE.store(visible, Ordering::SeqCst);
 }
 
-fn poll_interval_ms() -> u64 {
-    if is_paused() || !MAIN_UI_VISIBLE.load(Ordering::SeqCst) {
+/// Only a safety net while the system reports changes itself.
+fn poll_interval() -> Duration {
+    Duration::from_millis(if LISTENING.load(Ordering::SeqCst) {
+        5000
+    } else if is_paused() || !MAIN_UI_VISIBLE.load(Ordering::SeqCst) {
         1500
     } else {
         400
-    }
+    })
 }
 
 /// Apply the settings the clipboard monitor uses.
 pub fn apply_settings(settings: &crate::db::AppSettings) {
     set_ignore_list(settings.ignore_list.clone());
+    IGNORE_PASSWORD_MANAGERS.store(settings.ignore_password_managers, Ordering::SeqCst);
     configure_auto_translate(
         settings.auto_translate_enabled,
         &settings.auto_translate_target_lang,
@@ -100,7 +108,7 @@ pub fn configure_auto_eval_math(enabled: bool) {
     crate::math::configure(enabled);
 }
 
-fn process_is_ignored(process: &str, list: &[String]) -> bool {
+pub fn process_is_ignored(process: &str, list: &[String]) -> bool {
     let proc = process.to_lowercase();
     let stem = std::path::Path::new(&proc)
         .file_stem()
@@ -122,6 +130,11 @@ fn process_is_ignored(process: &str, list: &[String]) -> bool {
 /// Skip vault insert when paused, or when the clipboard owner is on the ignore list.
 fn should_skip_insert(source_app: Option<&str>) -> bool {
     if is_paused() {
+        return true;
+    }
+    if IGNORE_PASSWORD_MANAGERS.load(Ordering::SeqCst)
+        && source_app.is_some_and(crate::clip_privacy::is_password_manager)
+    {
         return true;
     }
     let list = ignore_list().lock();
@@ -253,6 +266,94 @@ fn classify_text(text: &str) -> (&'static str, String) {
     }
 }
 
+/// What the monitor handled last, to skip a second report of the same copy.
+#[derive(Default)]
+struct Seen {
+    text: Option<(String, Instant)>,
+    image: Option<(u64, Instant)>,
+}
+
+impl Seen {
+    fn is_repeat_text(&mut self, text: &str, now: Instant) -> bool {
+        let repeat = self
+            .text
+            .as_ref()
+            .is_some_and(|(last, at)| last == text && Self::same_copy(*at, now));
+        self.text = Some((text.to_string(), now));
+        repeat
+    }
+
+    fn is_repeat_image(&mut self, hash: u64, now: Instant) -> bool {
+        let repeat = self
+            .image
+            .is_some_and(|(last, at)| last == hash && Self::same_copy(at, now));
+        self.image = Some((hash, now));
+        repeat
+    }
+
+    /// Windows reports every change, so equal content later is a new copy. Elsewhere the same
+    /// clipboard is simply read again and again.
+    fn same_copy(last: Instant, now: Instant) -> bool {
+        !clipboard_seq::REPORTS_CHANGES || now.duration_since(last) < Duration::from_secs(1)
+    }
+}
+
+/// Wait before reading a clipboard again that another app kept locked.
+fn retry_delay(failures: u32) -> Duration {
+    Duration::from_millis((50u64 << failures.saturating_sub(1).min(5)).min(1000))
+}
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::*;
+
+    #[test]
+    fn one_copy_reported_twice_is_stored_once() {
+        let mut seen = Seen::default();
+        let t = Instant::now();
+        assert!(!seen.is_repeat_text("a", t));
+        assert!(seen.is_repeat_text("a", t + Duration::from_millis(200)));
+        assert!(!seen.is_repeat_text("b", t + Duration::from_millis(300)));
+        assert!(!seen.is_repeat_image(7, t));
+        assert!(seen.is_repeat_image(7, t + Duration::from_millis(200)));
+    }
+
+    // The clip may have been deleted, or skipped while paused, since the first copy.
+    #[cfg(windows)]
+    #[test]
+    fn copying_the_same_text_again_later_counts() {
+        let mut seen = Seen::default();
+        let t = Instant::now();
+        assert!(!seen.is_repeat_text("a", t));
+        assert!(!seen.is_repeat_text("a", t + Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn locked_clipboard_is_retried_soon_and_then_slower() {
+        assert_eq!(retry_delay(1), Duration::from_millis(50));
+        assert_eq!(retry_delay(2), Duration::from_millis(100));
+        assert_eq!(retry_delay(60), Duration::from_millis(1000));
+    }
+
+    #[test]
+    fn empty_clipboard_is_not_an_error_but_a_locked_one_is() {
+        assert!(matches!(optional(Err::<(), _>(arboard::Error::ContentNotAvailable)), Ok(None)));
+        assert!(matches!(optional(Err::<(), _>(arboard::Error::ConversionFailure)), Ok(None)));
+        assert!(optional(Err::<(), _>(arboard::Error::ClipboardOccupied)).is_err());
+        assert!(matches!(optional(Ok(1)), Ok(Some(1))));
+    }
+}
+
+/// Missing or unreadable content is None; a clipboard we could not open stays an error.
+fn optional<T>(read: Result<T, arboard::Error>) -> Result<Option<T>, arboard::Error> {
+    use arboard::Error::{ContentNotAvailable, ConversionFailure};
+    match read {
+        Ok(v) => Ok(Some(v)),
+        Err(ContentNotAvailable | ConversionFailure) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 #[cfg(test)]
 mod classify_tests {
     use super::*;
@@ -358,8 +459,8 @@ fn read_clipboard_snapshot() -> Result<(Option<String>, Option<ImageData<'static
     }
 
     with_clipboard_retry(|c| {
-        let text = c.get_text().ok().filter(|t| !t.is_empty());
-        let image = c.get_image().ok().map(|img| ImageData {
+        let text = optional(c.get_text())?.filter(|t| !t.is_empty());
+        let image = optional(c.get_image())?.map(|img| ImageData {
             width: img.width,
             height: img.height,
             bytes: std::borrow::Cow::Owned(img.bytes.into_owned()),
@@ -370,36 +471,47 @@ fn read_clipboard_snapshot() -> Result<(Option<String>, Option<ImageData<'static
 
 fn insert_classified_text(app: &AppHandle, db: &Arc<Database>, text: &str, meta: &ItemMeta) {
     let (ctype, preview) = classify_text(text);
-    if ctype == "text" {
-        if let Some(tr) = crate::translate::try_translate(text) {
-            let tr_preview: String = format!(
-                "→{} · {}",
-                tr.target_lang.to_ascii_uppercase(),
-                tr.translated.chars().take(100).collect::<String>()
-            );
-            // Keep original under the translation so search still finds either.
-            let content = format!(
-                "{}\n\n——— original ———\n{}",
-                tr.translated.trim(),
-                text.trim()
-            );
-            if let Ok(item) = db.insert_with_meta("translated", &content, &tr_preview, meta) {
-                let _ = app.emit("clipboard-item", &item.for_event());
-                let _ = app.emit(
-                    "auto-translated",
-                    serde_json::json!({
-                        "targetLang": tr.target_lang,
-                        "preview": tr.translated.chars().take(80).collect::<String>(),
-                    }),
-                );
-            } else if let Ok(item) = db.insert_with_meta(ctype, text, &preview, meta) {
-                let _ = app.emit("clipboard-item", &item.for_event());
-            }
-        } else if let Ok(item) = db.insert_with_meta(ctype, text, &preview, meta) {
+    let Ok(item) = db.insert_with_meta(ctype, text, &preview, meta) else {
+        return;
+    };
+    let _ = app.emit("clipboard-item", &item.for_event());
+    if ctype == "text" && crate::translate::wants(text) {
+        let (app, db, text) = (app.clone(), db.clone(), text.to_string());
+        thread::spawn(move || translate_stored(&app, &db, item.id, &text));
+    }
+}
+
+/// The copy is already stored; a slow or missing translator only means it stays as it was.
+fn translate_stored(app: &AppHandle, db: &Database, id: i64, text: &str) {
+    let Some(tr) = crate::translate::try_translate(text) else {
+        return;
+    };
+    let preview = format!(
+        "→{} · {}",
+        tr.target_lang.to_ascii_uppercase(),
+        tr.translated.chars().take(100).collect::<String>()
+    );
+    // Keep the original under the translation so search still finds either.
+    let content = format!(
+        "{}\n\n——— original ———\n{}",
+        tr.translated.trim(),
+        text.trim()
+    );
+    match db.replace_with_translation(id, text, &content, &preview) {
+        Ok(Some(item)) => {
             let _ = app.emit("clipboard-item", &item.for_event());
+            let _ = app.emit(
+                "auto-translated",
+                serde_json::json!({
+                    "targetLang": tr.target_lang,
+                    "preview": tr.translated.chars().take(80).collect::<String>(),
+                }),
+            );
         }
-    } else if let Ok(item) = db.insert_with_meta(ctype, text, &preview, meta) {
-        let _ = app.emit("clipboard-item", &item.for_event());
+        Ok(None) => {
+            let _ = app.emit("library-changed", ());
+        }
+        Err(e) => eprintln!("translation not stored: {e}"),
     }
 }
 
@@ -409,8 +521,7 @@ fn process_clipboard_snapshot(
     text: Option<String>,
     image: Option<ImageData<'static>>,
     source_app: Option<String>,
-    last_text: &mut Option<String>,
-    last_image_hash: &mut Option<u64>,
+    seen: &mut Seen,
     skip_insert: bool,
 ) {
     // Shared by every insert below; images add their pixel size on top
@@ -420,8 +531,7 @@ fn process_clipboard_snapshot(
     };
 
     if let Some(text) = text {
-        if Some(&text) != last_text.as_ref() {
-            *last_text = Some(text.clone());
+        if !seen.is_repeat_text(&text, Instant::now()) {
             if !skip_insert {
                 // keeping raw clipboard contents untouched while showing calculated math as an auxiliary badge
                 if crate::math::is_enabled() {
@@ -448,8 +558,7 @@ fn process_clipboard_snapshot(
 
     if let Some(img) = image {
         let hash = image_content_hash(&img);
-        if Some(hash) != *last_image_hash {
-            *last_image_hash = Some(hash);
+        if !seen.is_repeat_image(hash, Instant::now()) {
             if !skip_insert {
                 if let Ok((b64, thumb)) = image_to_png_b64(&img) {
                     let content = format!("data:image/png;base64,{b64}");
@@ -470,6 +579,8 @@ fn process_clipboard_snapshot(
 #[cfg(windows)]
 mod clipboard_seq {
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    pub const REPORTS_CHANGES: bool = true;
 
     static LAST_SEQ: AtomicU32 = AtomicU32::new(0);
 
@@ -505,6 +616,8 @@ mod clipboard_seq {
 
 #[cfg(not(windows))]
 mod clipboard_seq {
+    pub const REPORTS_CHANGES: bool = false;
+
     pub fn current() -> u32 {
         0
     }
@@ -519,8 +632,8 @@ mod clipboard_seq {
 }
 
 /// Run a SnipClip-originated clipboard write and mark its result as already seen.
-/// The time-based suppression alone leaks: with the UI hidden the monitor sleeps 1.5 s,
-/// outlasting the window, and would then vault our own write (e.g. a pasted GIF's path).
+/// The time-based suppression alone only delays it: once it ends the monitor would vault our
+/// own write (e.g. a pasted GIF's path).
 pub fn ignore_own_writes<T>(write: impl FnOnce() -> T) -> T {
     let before = clipboard_seq::current();
     let out = write();
@@ -529,6 +642,152 @@ pub fn ignore_own_writes<T>(write: impl FnOnce() -> T) -> T {
     }
     out
 }
+
+/// Wakes the monitor: the clipboard changed, or it has something else to do.
+static WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+fn wake_monitor() {
+    *WAKE.0.lock() = true;
+    WAKE.1.notify_one();
+}
+
+fn wait_for_wake(timeout: Duration) {
+    let mut woken = WAKE.0.lock();
+    if !*woken {
+        WAKE.1.wait_for(&mut woken, timeout);
+    }
+    *woken = false;
+}
+
+/// What is on the clipboard now, and which app put it there.
+enum Reading {
+    Private,
+    Content {
+        text: Option<String>,
+        image: Option<ImageData<'static>>,
+        source_app: Option<String>,
+    },
+}
+
+/// Read content, privacy marks and owner as one: if another copy arrives in between, the marks
+/// would belong to a different copy than the content, so start over.
+fn read_clipboard() -> Result<Reading, String> {
+    let mut attempt = 0;
+    loop {
+        let seq = clipboard_seq::current();
+        if clipboard_is_private()? {
+            return Ok(Reading::Private);
+        }
+        let (text, image) = read_clipboard_snapshot()?;
+        let source_app = clipboard_source_process();
+        if clipboard_is_private()? {
+            return Ok(Reading::Private);
+        }
+        attempt += 1;
+        // Office apps only fill the clipboard when it is read, which counts as a change too
+        if clipboard_seq::current() == seq || attempt == 3 {
+            return Ok(Reading::Content { text, image, source_app });
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn clipboard_is_private() -> Result<bool, String> {
+    Ok(false)
+}
+
+#[cfg(windows)]
+fn clipboard_is_private() -> Result<bool, String> {
+    use windows::core::HSTRING;
+    use windows::Win32::System::DataExchange::{
+        IsClipboardFormatAvailable, RegisterClipboardFormatW,
+    };
+    let id = |name: &str| unsafe { RegisterClipboardFormatW(&HSTRING::from(name)) };
+    let mut locked = None;
+    let private = crate::clip_privacy::marked_private(
+        |name| unsafe { IsClipboardFormatAvailable(id(name)) }.is_ok(),
+        || match read_clipboard_dword(id(crate::clip_privacy::HISTORY_FORMAT)) {
+            Ok(value) => value,
+            Err(e) => {
+                locked = Some(e);
+                None
+            }
+        },
+    );
+    locked.map_or(Ok(private), Err)
+}
+
+/// Err when the clipboard could not be opened, None when the value is missing or too short.
+#[cfg(windows)]
+fn read_clipboard_dword(format: u32) -> Result<Option<u32>, String> {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    let _guard = clipboard_lock().lock();
+    unsafe {
+        OpenClipboard(None).map_err(|e| e.to_string())?;
+        let value = GetClipboardData(format).ok().and_then(|handle| {
+            let memory = HGLOBAL(handle.0);
+            if GlobalSize(memory) < 4 {
+                return None;
+            }
+            let ptr = GlobalLock(memory) as *const u32;
+            if ptr.is_null() {
+                return None;
+            }
+            let value = ptr.read_unaligned();
+            let _ = GlobalUnlock(memory);
+            Some(value)
+        });
+        let _ = CloseClipboard();
+        Ok(value)
+    }
+}
+
+/// Have Windows report every clipboard change, so two quick copies are both seen.
+#[cfg(windows)]
+fn listen_for_changes() {
+    use windows::core::w;
+    use windows::Win32::System::DataExchange::AddClipboardFormatListener;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, GetMessageW, HWND_MESSAGE, MSG, WINDOW_EX_STYLE, WINDOW_STYLE,
+        WM_CLIPBOARDUPDATE,
+    };
+    thread::spawn(|| unsafe {
+        // Never shown: it only receives the notifications
+        let window = match CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            w!("SnipClip clipboard"),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            None,
+            None,
+        ) {
+            Ok(window) => window,
+            Err(e) => return eprintln!("clipboard notifications unavailable: {e}"),
+        };
+        if let Err(e) = AddClipboardFormatListener(window) {
+            return eprintln!("clipboard notifications unavailable: {e}");
+        }
+        LISTENING.store(true, Ordering::SeqCst);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            if msg.message == WM_CLIPBOARDUPDATE {
+                wake_monitor();
+            }
+        }
+        LISTENING.store(false, Ordering::SeqCst);
+    });
+}
+
+#[cfg(not(windows))]
+fn listen_for_changes() {}
 
 pub fn start_monitor(app: AppHandle) {
     if MONITORING.swap(true, Ordering::SeqCst) {
@@ -541,23 +800,21 @@ pub fn start_monitor(app: AppHandle) {
         }
     }
 
+    listen_for_changes();
     thread::spawn(move || {
-        let mut last_text: Option<String> = None;
-        let mut last_image_hash: Option<u64> = None;
+        let mut seen = Seen::default();
+        let mut failures = 0;
 
-        loop {
-            if !MONITORING.load(Ordering::SeqCst) {
-                break;
-            }
-
+        while MONITORING.load(Ordering::SeqCst) {
             if RESYNC_SEEN.swap(false, Ordering::SeqCst) {
                 // Align with OS clipboard without writing into the vault again.
                 if let Ok((text, image)) = read_clipboard_snapshot() {
+                    let now = Instant::now();
                     if let Some(text) = text {
-                        last_text = Some(text);
+                        seen.is_repeat_text(&text, now);
                     }
                     if let Some(img) = image {
-                        last_image_hash = Some(image_content_hash(&img));
+                        seen.is_repeat_image(image_content_hash(&img), now);
                     }
                 }
                 clipboard_seq::acknowledge_current();
@@ -571,38 +828,44 @@ pub fn start_monitor(app: AppHandle) {
             let db = match app.try_state::<Arc<Database>>() {
                 Some(d) => d.clone(),
                 None => {
-                    thread::sleep(Duration::from_millis(poll_interval_ms()));
+                    wait_for_wake(poll_interval());
                     continue;
                 }
             };
 
             if !clipboard_seq::changed() {
-                thread::sleep(Duration::from_millis(poll_interval_ms()));
+                wait_for_wake(poll_interval());
                 continue;
             }
 
-            let Ok((text, image)) = read_clipboard_snapshot() else {
-                // Clipboard was locked by another app — retry next poll instead of losing this copy.
-                clipboard_seq::forget();
-                thread::sleep(Duration::from_millis(poll_interval_ms()));
-                continue;
-            };
+            match read_clipboard() {
+                Ok(Reading::Private) => {}
+                Ok(Reading::Content {
+                    text,
+                    image,
+                    source_app,
+                }) => {
+                    let skip_insert = should_skip_insert(source_app.as_deref());
+                    process_clipboard_snapshot(
+                        &app, &db, text, image, source_app, &mut seen, skip_insert,
+                    );
+                }
+                Err(e) => {
+                    // Another app holds the clipboard: try again instead of losing this copy
+                    failures += 1;
+                    if failures == 10 {
+                        eprintln!("clipboard still locked by another app: {e}");
+                    }
+                    clipboard_seq::forget();
+                    thread::sleep(retry_delay(failures));
+                    continue;
+                }
+            }
+            failures = 0;
 
-            // One owner lookup per snapshot — feeds the ignore list and the stored source app
-            let source_app = clipboard_source_process();
-            let skip_insert = should_skip_insert(source_app.as_deref());
-            process_clipboard_snapshot(
-                &app,
-                &db,
-                text,
-                image,
-                source_app,
-                &mut last_text,
-                &mut last_image_hash,
-                skip_insert || is_paused(),
-            );
-
-            thread::sleep(Duration::from_millis(poll_interval_ms()));
+            if !clipboard_seq::REPORTS_CHANGES {
+                wait_for_wake(poll_interval());
+            }
         }
     });
 }

@@ -84,6 +84,11 @@ pub fn should_skip(text: &str) -> bool {
     false
 }
 
+/// Whether this copy should be sent to the translator at all.
+pub fn wants(text: &str) -> bool {
+    is_enabled() && !should_skip(text) && !crate::clip_privacy::looks_sensitive(text)
+}
+
 pub struct Translation {
     pub translated: String,
     pub target_lang: String,
@@ -92,10 +97,7 @@ pub struct Translation {
 /// Translate `text` into the configured target language.
 /// Returns None when disabled, skipped, unchanged, or on network/API failure.
 pub fn try_translate(text: &str) -> Option<Translation> {
-    if !is_enabled() {
-        return None;
-    }
-    if should_skip(text) {
+    if !wants(text) {
         return None;
     }
     let target = target_lang();

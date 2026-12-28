@@ -52,6 +52,8 @@ interface Props {
   onEditVideo?: (id: number) => void;
   onOpenLink: (url: string) => void;
   onUpdate: (id: number, content: string) => void;
+  /** The end of the loaded items is near; load more if there are any. */
+  onEndReached?: () => void;
 }
 
 export function ClipboardList({
@@ -103,6 +105,7 @@ export function ClipboardList({
         onDelete={rest.onDelete}
         onPreviewImage={rest.onPreviewImage}
         onEditVideo={rest.onEditVideo}
+        onEndReached={rest.onEndReached}
       />
     );
   }
@@ -166,6 +169,7 @@ function ItemRows({
   onEditVideo,
   onOpenLink,
   onUpdate,
+  onEndReached,
 }: Omit<Props, "hotkeySnip" | "hotkeyPalette" | "view" | "thumbSize"> & {
   now: number;
   groupByDay: boolean;
@@ -240,6 +244,12 @@ function ItemRows({
       virtualizer.scrollToIndex(index, { align: "auto" });
     }
   }, [selectedId, rowIndexById, rows, virtualizer]);
+
+  // Ask for older items shortly before the end of what is loaded comes into view
+  const lastVisible = virtualizer.getVirtualItems().slice(-1)[0]?.index ?? -1;
+  useEffect(() => {
+    if (rows.length > 0 && lastVisible >= rows.length - 20) onEndReached?.();
+  }, [lastVisible, rows.length, onEndReached]);
 
   return (
     <div

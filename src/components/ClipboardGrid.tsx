@@ -73,6 +73,7 @@ interface Props {
   onDelete: (id: number) => void;
   onPreviewImage: (id: number) => void;
   onEditVideo?: (id: number) => void;
+  onEndReached?: () => void;
 }
 
 type GridRow =
@@ -93,6 +94,7 @@ export function ClipboardGrid({
   onDelete,
   onPreviewImage,
   onEditVideo,
+  onEndReached,
 }: Props) {
   const parentRef = useRef<HTMLDivElement>(null);
   const sizerRef = useRef<HTMLDivElement>(null);
@@ -244,6 +246,12 @@ export function ClipboardGrid({
       virtualizer.scrollToIndex(index, { align: "auto" });
     }
   }, [selectedId, rowIndexById, rows, virtualizer]);
+
+  // Ask for older items shortly before the end of what is loaded comes into view
+  const lastVisible = virtualizer.getVirtualItems().slice(-1)[0]?.index ?? -1;
+  useEffect(() => {
+    if (rows.length > 0 && lastVisible >= rows.length - 6) onEndReached?.();
+  }, [lastVisible, rows.length, onEndReached]);
 
   return (
     <div

@@ -959,6 +959,7 @@ pub fn update_settings(
         || previous.hotkey_snip != settings.hotkey_snip
         || previous.hotkey_record != settings.hotkey_record
         || previous.hotkey_dock != settings.hotkey_dock
+        || previous.hotkey_palette != settings.hotkey_palette
         || previous.snip_delay_enabled != settings.snip_delay_enabled
         || previous.snip_delay_ms != settings.snip_delay_ms
         || previous.replay_enabled != settings.replay_enabled
@@ -966,17 +967,15 @@ pub fn update_settings(
 
     // Skip re-registering shortcuts when only appearance / tabs / ignore list changed —
     // re-registering on every sidebar tweak was failing saves and made tabs look broken.
+    let mut settings = settings;
     if hotkeys_changed {
-        if let Err(e) = hotkeys::apply_hotkeys(&app, &settings) {
-            let _ = app.emit(
-                "hotkey-conflict",
-                &serde_json::json!({ "message": e }),
-            );
-            return Err(e);
+        let warnings = hotkeys::apply_hotkeys(&app, &mut settings)?;
+        if !warnings.is_empty() {
+            let message = format!("Settings saved. {}.", warnings.join(". "));
+            let _ = app.emit("hotkey-conflict", &serde_json::json!({ "message": message }));
         }
     }
 
-    let mut settings = settings;
     if let Some(ref bg) = settings.theme_background_image {
         if bg.starts_with("data:image/") {
             settings.theme_background_image =
@@ -1240,10 +1239,14 @@ pub async fn unlock_vault(
     let db = db.inner().clone();
     blocking(move || {
         crate::password::unlock(&app_data, &db, &password)?;
-        let settings = db.get_settings()?;
+        let mut settings = db.get_settings()?;
         clipboard::apply_settings(&settings);
-        if let Err(e) = hotkeys::apply_hotkeys(&app, &settings) {
-            let _ = app.emit("hotkey-conflict", &serde_json::json!({ "message": e }));
+        let problem = match hotkeys::apply_hotkeys(&app, &mut settings) {
+            Ok(warnings) => warnings.join(". "),
+            Err(e) => e,
+        };
+        if !problem.is_empty() {
+            let _ = app.emit("hotkey-conflict", &serde_json::json!({ "message": problem }));
         }
         crate::replay::apply_settings(&settings);
         crate::themes::sync_window_backgrounds(&app, &settings);

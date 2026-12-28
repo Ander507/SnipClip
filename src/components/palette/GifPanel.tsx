@@ -39,7 +39,9 @@ export function GifPanel({ query, setQuery, keyRef, onInsert, onOpenSettings }: 
   const [page, setPage] = useState(1);
   const [hasNext, setHasNext] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // A page that failed to load. Nothing retries it but the button.
+  const [failed, setFailed] = useState<{ page: number; message: string } | null>(null);
+  const [pickError, setPickError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [recents, setRecents] = useState(() => loadRecents<GifItem>("gif"));
   const [selected, setSelected] = useState(0);
@@ -55,7 +57,8 @@ export function GifPanel({ query, setQuery, keyRef, onInsert, onOpenSettings }: 
   const load = useCallback(async (t: string, p: number) => {
     const seq = ++seqRef.current;
     setLoading(true);
-    setError(null);
+    setFailed(null);
+    if (p === 1) setHasNext(false); // the old search has no next page any more
     try {
       const result = await fetchPage(t, p);
       if (seq !== seqRef.current) return;
@@ -67,7 +70,7 @@ export function GifPanel({ query, setQuery, keyRef, onInsert, onOpenSettings }: 
       setPage(p);
       setHasNext(result.hasNext);
     } catch (err) {
-      if (seq === seqRef.current) setError(String(err));
+      if (seq === seqRef.current) setFailed({ page: p, message: String(err) });
     } finally {
       if (seq === seqRef.current) setLoading(false);
     }
@@ -82,7 +85,7 @@ export function GifPanel({ query, setQuery, keyRef, onInsert, onOpenSettings }: 
   // Infinite scroll
   useEffect(() => {
     const sentinel = sentinelRef.current;
-    if (!sentinel || !hasNext) return;
+    if (!sentinel || !hasNext || failed) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting) && !loading) void load(term, page + 1);
@@ -91,8 +94,9 @@ export function GifPanel({ query, setQuery, keyRef, onInsert, onOpenSettings }: 
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [hasNext, loading, load, term, page]);
+  }, [hasNext, failed, loading, load, term, page]);
 
+  const error = failed?.message ?? pickError;
   const keyMissing = error === "KLIPY_KEY_MISSING";
   const keyInvalid = error === "KLIPY_KEY_INVALID";
   const showRecents = !term && recents.length > 0;
@@ -107,12 +111,12 @@ export function GifPanel({ query, setQuery, keyRef, onInsert, onOpenSettings }: 
   async function pick(gif: GifItem | undefined, mode: GifInsertMode) {
     if (!gif || busyId) return;
     setBusyId(gif.id);
-    setError(null);
+    setPickError(null);
     try {
       await onInsert(gif, mode);
       setRecents(pushRecent("gif", gif, (g) => g.id).slice(0, 12));
     } catch (err) {
-      setError(String(err));
+      setPickError(String(err));
     } finally {
       setBusyId(null);
     }
@@ -219,22 +223,24 @@ export function GifPanel({ query, setQuery, keyRef, onInsert, onOpenSettings }: 
               </>
             )}
             <SectionLabel className="pt-2.5">{term ? `“${term}”` : "Trending"}</SectionLabel>
-            {error ? (
-              <div className="mt-3 space-y-2 text-center">
-                <p className="text-[12px] text-danger">{error}</p>
+            {pickError && <p className="mt-2 text-[12px] text-danger">{pickError}</p>}
+            {items.length === 0 && !loading && !failed ? (
+              <p className="py-6 text-center text-[12px] text-fg-muted">No GIFs found.</p>
+            ) : failed?.page === 1 ? null : (
+              <div className="mt-1.5 grid grid-cols-3 gap-1.5">
+                {items.map((gif, i) => tile(gif, i + (showRecents ? recents.length : 0)))}
+              </div>
+            )}
+            {failed && (
+              <div className="mt-3 space-y-2 pb-2 text-center">
+                <p className="text-[12px] text-danger">{failed.message}</p>
                 <button
                   type="button"
-                  onClick={() => void load(term, 1)}
+                  onClick={() => void load(term, failed.page)}
                   className="inline-flex items-center gap-1 rounded-md border border-line px-2.5 py-1 text-[11.5px] text-fg-secondary hover:bg-hover"
                 >
                   <RotateCcw size={11} /> Retry
                 </button>
-              </div>
-            ) : items.length === 0 && !loading ? (
-              <p className="py-6 text-center text-[12px] text-fg-muted">No GIFs found.</p>
-            ) : (
-              <div className="mt-1.5 grid grid-cols-3 gap-1.5">
-                {items.map((gif, i) => tile(gif, i + (showRecents ? recents.length : 0)))}
               </div>
             )}
             {loading && (

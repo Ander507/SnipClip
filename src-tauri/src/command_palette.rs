@@ -91,8 +91,3 @@ pub fn toggle_command_palette(app: &AppHandle) -> Result<(), String> {
     }
     show_command_palette(app)
 }
-
-/// Fixed Raycast-style palette accelerator (Alt+C).
-pub fn palette_hotkey_string() -> &'static str {
-    "Alt+C"
-}

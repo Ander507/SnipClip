@@ -94,6 +94,9 @@ function Hint({ k, children }: { k: string; children: ReactNode }) {
   );
 }
 
+/** Items loaded at a time; the list asks for more as you scroll. */
+const PAGE_SIZE = 200;
+
 /** Sidebar count keys an item is tallied under (mirrors db.rs category_counts). */
 function countKeysFor(item: ClipboardItem): string[] {
   const keys = ["all"];
@@ -168,6 +171,8 @@ function App() {
   const pendingDeleteRef = useRef<{ id: number; timer: number; item?: ClipboardItem } | null>(null);
   // The app Enter would paste into (null = nothing safe, Enter only copies)
   const [pasteTarget, setPasteTarget] = useState<PasteTarget | null>(null);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
   const categoryRef = useRef(category);
   categoryRef.current = category;
   const debouncedQueryRef = useRef(debouncedQuery);
@@ -184,12 +189,24 @@ function App() {
 
   // Bumped per refresh so a slow older listItems() can't overwrite newer results.
   const refreshSeqRef = useRef(0);
+  // How much of the current tab is loaded; grows as you scroll, starts over per tab and search.
+  const listKeyRef = useRef("");
+  const limitRef = useRef(PAGE_SIZE);
+  const hasMoreRef = useRef(false);
   const refresh = useCallback(async () => {
     const seq = ++refreshSeqRef.current;
+    const listKey = `${category}\n${debouncedQuery}`;
+    if (listKeyRef.current !== listKey) {
+      listKeyRef.current = listKey;
+      limitRef.current = PAGE_SIZE;
+    }
+    const limit = limitRef.current;
+    hasMoreRef.current = false; // nothing more to ask for until this answer is in
     try {
       const pendingId = pendingDeleteRef.current?.id;
-      const raw = await listItems(category, debouncedQuery);
+      const raw = await listItems(category, debouncedQuery, limit);
       if (seq !== refreshSeqRef.current) return;
+      hasMoreRef.current = (raw?.length ?? 0) >= limit;
       const data = (raw ?? []).filter((i) => i.id !== pendingId);
       setItems(Array.isArray(data) ? data : []);
       // A new search starts on its top hit, so "type, Enter" copies what you see first
@@ -209,6 +226,12 @@ function App() {
   }, [category, debouncedQuery]);
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
+
+  const loadMore = useCallback(() => {
+    if (!hasMoreRef.current) return;
+    limitRef.current += PAGE_SIZE;
+    void refreshRef.current();
+  }, []);
 
   const refreshCounts = useCallback(async () => {
     try {
@@ -342,9 +365,13 @@ function App() {
 
       setItems((prev) => {
         const base = Array.isArray(prev) ? prev : [];
-        return [item, ...base.filter((i) => i.id !== item.id)].slice(0, 500);
+        // A clip already listed only changed (translated): leave it, and the selection, in place
+        if (base.some((i) => i.id === item.id)) {
+          return base.map((i) => (i.id === item.id ? item : i));
+        }
+        return [item, ...base];
       });
-      setSelectedId(item.id);
+      if (!itemsRef.current.some((i) => i.id === item.id)) setSelectedId(item.id);
     }).then(keep);
 
     // The popup's GIF tab links here when no KLIPY key is set
@@ -818,7 +845,14 @@ function App() {
           pendingDeleteRef.current = null;
           setStatus(null);
           void refreshCounts(); // the row is back: so are its counts
-          void refresh().then(() => setSelectedId(id));
+          // You may have switched tab or searched since: refresh what is on screen now
+          const visible =
+            removed &&
+            itemMatchesCategory(removed, categoryRef.current) &&
+            itemMatchesSearch(removed, debouncedQueryRef.current);
+          void refreshRef.current().then(() => {
+            if (visible) setSelectedId(id);
+          });
         },
       },
     });
@@ -1064,7 +1098,7 @@ You can restore it from the Recycle Bin.`,
           <EmptyState
             icon={<Inbox size={22} />}
             title="Your library is empty"
-            body={`Copy anything (text, links or images) and it shows up here automatically. Alt+C opens quick paste, ${snipKey} snips a region.`}
+            body={`Copy anything (text, links or images) and it shows up here automatically. ${formatHotkeyShort(settings.hotkeyPalette)} opens quick paste, ${snipKey} snips a region.`}
             action={{ label: "Snip", onClick: () => void startSnip() }}
           />
         );
@@ -1430,7 +1464,8 @@ You can restore it from the Recycle Bin.`,
                 items={dockItems}
                 selectedId={selectedId}
                 hotkeySnip={formatHotkeyShort(settings.hotkeySnip)}
-                hotkeyPalette="Alt+C"
+                hotkeyPalette={formatHotkeyShort(settings.hotkeyPalette)}
+                onEndReached={settings.compactDock ? undefined : loadMore}
                 ocrAvailable={ocrAvailable}
                 groupByDay
                 density={ui.density}

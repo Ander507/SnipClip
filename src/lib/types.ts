@@ -52,6 +52,8 @@ export interface AppSettings {
   hotkeyRecord: string;
   /** Toggle compact dock (default Control+Shift+D). */
   hotkeyDock: string;
+  /** Second key for the clipboard popup. */
+  hotkeyPalette: string;
   clearOnBoot: boolean;
   /** "never" | "reboot" | "daily" | "weekly" */
   clearInterval: string;
@@ -73,6 +75,8 @@ export interface AppSettings {
   themeBackdrop: ThemeBackdrop;
   /** Process names whose copies are not stored (e.g. WhisperFlow.exe). */
   ignoreList: string[];
+  /** Never store copies made in a password manager. */
+  ignorePasswordManagers: boolean;
   /** When true, Snip waits before opening the overlay (stealth capture). */
   snipDelayEnabled: boolean;
   /** Milliseconds to wait before snip overlay (default 3000). */
@@ -138,6 +142,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   hotkeySnip: "Control+Shift+S",
   hotkeyRecord: "Control+Shift+R",
   hotkeyDock: "Control+Shift+D",
+  hotkeyPalette: "Alt+C",
   clearOnBoot: false,
   clearInterval: "never",
   lastCleanup: 0,
@@ -151,6 +156,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   themeBackgroundImage: null,
   themeBackdrop: "none",
   ignoreList: [],
+  ignorePasswordManagers: true,
   snipDelayEnabled: false,
   snipDelayMs: 3000,
   recordCursor: true,

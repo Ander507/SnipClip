@@ -1,6 +1,7 @@
 mod apps;
 mod backup;
 mod child_job;
+mod clip_privacy;
 mod clipboard;
 mod command_palette;
 mod commands;

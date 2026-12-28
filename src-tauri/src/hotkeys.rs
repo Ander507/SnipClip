@@ -14,6 +14,7 @@ pub struct HotkeyState {
     pub snip_delay_ms: Mutex<u32>,
     /// Instant-replay save hotkey; None while replay is disabled.
     pub replay: Mutex<Option<String>>,
+    pub palette: Mutex<String>,
 }
 
 fn replay_hotkey_of(settings: &AppSettings) -> Option<String> {
@@ -32,6 +33,7 @@ impl HotkeyState {
             snip_delay_enabled: Mutex::new(settings.snip_delay_enabled),
             snip_delay_ms: Mutex::new(settings.snip_delay_ms),
             replay: Mutex::new(replay_hotkey_of(settings)),
+            palette: Mutex::new(settings.hotkey_palette.clone()),
         }
     }
 }
@@ -205,7 +207,7 @@ const LABEL_CLIPBOARD: &str = "Toggle UI";
 const LABEL_SNIP: &str = "Screenshot snipper";
 const LABEL_RECORD: &str = "Screen recorder";
 const LABEL_DOCK: &str = "Clipboard popup";
-const LABEL_PALETTE: &str = "Command palette";
+const LABEL_PALETTE: &str = "Clipboard popup (second key)";
 const LABEL_REPLAY: &str = "Instant replay";
 
 /// Every hotkey that should be live; replay only when enabled (`replay` is None otherwise).
@@ -214,6 +216,7 @@ fn build_bindings(
     snip: &str,
     record: &str,
     dock: &str,
+    palette: &str,
     replay: Option<&str>,
 ) -> Vec<Binding> {
     let mut v: Vec<Binding> = vec![
@@ -221,10 +224,7 @@ fn build_bindings(
         (LABEL_SNIP, snip.to_string()),
         (LABEL_RECORD, record.to_string()),
         (LABEL_DOCK, dock.to_string()),
-        (
-            LABEL_PALETTE,
-            crate::command_palette::palette_hotkey_string().to_string(),
-        ),
+        (LABEL_PALETTE, palette.to_string()),
     ];
     if let Some(r) = replay {
         v.push((LABEL_REPLAY, r.to_string()));
@@ -238,6 +238,7 @@ fn settings_bindings(settings: &AppSettings) -> Vec<Binding> {
         &settings.hotkey_snip,
         &settings.hotkey_record,
         &settings.hotkey_dock,
+        &settings.hotkey_palette,
         replay_hotkey_of(settings).as_deref(),
     )
 }
@@ -261,10 +262,6 @@ fn check_unique(bindings: &[Binding]) -> Result<(), String> {
 /// Validates every active binding (format, rules, parseability) and uniqueness. Pure: no app needed.
 fn validate_bindings(bindings: &[Binding]) -> Result<(), String> {
     for (label, accel) in bindings {
-        // The palette key is a fixed built-in, not user input.
-        if *label == LABEL_PALETTE {
-            continue;
-        }
         validate_hotkey(accel).map_err(|e| format!("{label} hotkey: {e}"))?;
         parse_hotkey(accel).map_err(|e| format!("{label} hotkey: {e}"))?;
     }
@@ -279,11 +276,9 @@ fn plan_best_effort(bindings: &[Binding]) -> (Vec<Planned>, Vec<String>) {
     let mut planned: Vec<Planned> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
     for (label, accel) in bindings {
-        if *label != LABEL_PALETTE {
-            if let Err(e) = validate_hotkey(accel) {
-                failures.push(format!("{label} hotkey skipped: {e}"));
-                continue;
-            }
+        if let Err(e) = validate_hotkey(accel) {
+            failures.push(format!("{label} hotkey skipped: {e}"));
+            continue;
         }
         let shortcut = match parse_hotkey(accel) {
             Ok(s) => s,
@@ -345,60 +340,56 @@ pub fn unregister_all(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Validates the whole set up front, then swaps it in transactionally: if any key cannot be
-/// registered, the previous set is restored and the error is returned.
-pub fn apply_hotkeys(app: &AppHandle, settings: &AppSettings) -> Result<(), String> {
+/// Turn on the hotkeys in `settings`. Invalid or duplicate keys are refused before anything
+/// changes. A key another app holds only affects its own action: that action keeps its previous
+/// key (written back to `settings`) or stays without one, and the returned messages say so.
+pub fn apply_hotkeys(app: &AppHandle, settings: &mut AppSettings) -> Result<Vec<String>, String> {
     let new_bindings = settings_bindings(settings);
     validate_bindings(&new_bindings)?;
-    let new_planned: Vec<Planned> = new_bindings
-        .iter()
-        .map(|(label, accel)| Ok((*label, accel.clone(), parse_hotkey(accel)?)))
-        .collect::<Result<_, String>>()?;
 
-    // Snapshot the keys that are live right now so a failed swap can restore them.
-    let previous: Vec<Binding> = app
-        .try_state::<Arc<HotkeyState>>()
+    let state = app.try_state::<Arc<HotkeyState>>();
+    let previous: Vec<Binding> = state
+        .as_ref()
         .map(|state| {
-            let (clip, snip, record, dock, replay) = (
-                state.clipboard.lock().clone(),
-                state.snip.lock().clone(),
-                state.record.lock().clone(),
-                state.dock.lock().clone(),
-                state.replay.lock().clone(),
-            );
-            build_bindings(&clip, &snip, &record, &dock, replay.as_deref())
+            build_bindings(
+                &state.clipboard.lock(),
+                &state.snip.lock(),
+                &state.record.lock(),
+                &state.dock.lock(),
+                &state.palette.lock(),
+                state.replay.lock().as_deref(),
+            )
         })
         .unwrap_or_default();
 
     let _ = unregister_all(app);
-    for (label, accel, shortcut) in &new_planned {
-        if let Err(e) = app.global_shortcut().register(*shortcut) {
-            let mut msg = registration_error(label, accel, e);
-            let _ = unregister_all(app);
-            let (restore, mut skipped) = plan_best_effort(&previous);
-            skipped.extend(register_planned(app, &restore));
-            if skipped.is_empty() {
-                msg.push_str(". Your previous hotkeys are still active.");
-            } else {
-                msg.push_str(&format!(
-                    ". Some previous hotkeys could not be restored: {}",
-                    skipped.join("; ")
-                ));
-            }
-            return Err(msg);
-        }
+    let settled = settle(&new_bindings, &previous, &mut |key| {
+        app.global_shortcut()
+            .register(parse_hotkey(key)?)
+            .map_err(|e| e.to_string())
+    });
+    for (label, key) in settled.reverted {
+        *match label {
+            LABEL_CLIPBOARD => &mut settings.hotkey_clipboard,
+            LABEL_SNIP => &mut settings.hotkey_snip,
+            LABEL_RECORD => &mut settings.hotkey_record,
+            LABEL_DOCK => &mut settings.hotkey_dock,
+            LABEL_PALETTE => &mut settings.hotkey_palette,
+            _ => &mut settings.replay_hotkey,
+        } = key;
     }
 
-    if let Some(state) = app.try_state::<Arc<HotkeyState>>() {
+    if let Some(state) = state {
         *state.clipboard.lock() = settings.hotkey_clipboard.clone();
         *state.snip.lock() = settings.hotkey_snip.clone();
         *state.record.lock() = settings.hotkey_record.clone();
         *state.dock.lock() = settings.hotkey_dock.clone();
+        *state.palette.lock() = settings.hotkey_palette.clone();
         *state.snip_delay_enabled.lock() = settings.snip_delay_enabled;
         *state.snip_delay_ms.lock() = settings.snip_delay_ms;
         *state.replay.lock() = replay_hotkey_of(settings);
     }
-    Ok(())
+    Ok(settled.warnings)
 }
 
 pub fn install_plugin(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
@@ -440,10 +431,9 @@ pub fn install_plugin(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>>
                     .try_state::<Arc<HotkeyState>>()
                     .and_then(|state| state.replay.lock().clone())
                     .and_then(|r| parse_hotkey(&r).ok());
-                let Ok(palette) = parse_hotkey(crate::command_palette::palette_hotkey_string())
-                else {
-                    return;
-                };
+                let palette = app
+                    .try_state::<Arc<HotkeyState>>()
+                    .and_then(|state| parse_hotkey(&state.palette.lock()).ok());
 
                 if replay.as_ref().is_some_and(|r| *shortcut == *r) {
                     crate::commands::save_replay_in_background(app.clone());
@@ -461,7 +451,7 @@ pub fn install_plugin(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>>
                 } else if dock.as_ref().is_some_and(|d| *shortcut == *d) {
                     // Same floating Win+V-style clipboard panel as Alt+C
                     let _ = crate::command_palette::toggle_command_palette(app);
-                } else if *shortcut == palette {
+                } else if palette.as_ref().is_some_and(|p| *shortcut == *p) {
                     let _ = crate::command_palette::toggle_command_palette(app);
                 }
             })
@@ -487,9 +477,94 @@ pub fn bootstrap_nonblocking(app: &AppHandle, settings: &AppSettings) -> Result<
     Ok(())
 }
 
+/// What became of the new hotkeys once each was tried.
+#[derive(Debug, Default)]
+struct Settled {
+    /// Actions that kept their previous key, because the new one is taken.
+    reverted: Vec<(&'static str, String)>,
+    warnings: Vec<String>,
+}
+
+/// Turn on every key that can be, so one taken key never blocks the others.
+fn settle(
+    new: &[Binding],
+    previous: &[Binding],
+    register: &mut dyn FnMut(&str) -> Result<(), String>,
+) -> Settled {
+    let mut settled = Settled::default();
+    let taken: Vec<&Binding> = new
+        .iter()
+        .filter(|(_, key)| register(key).is_err())
+        .collect();
+    for (label, key) in taken {
+        let shown = display_accelerator(&canonical_accelerator(key));
+        let old = previous
+            .iter()
+            .find(|(l, k)| l == label && canonical_accelerator(k) != canonical_accelerator(key))
+            .filter(|(_, k)| register(k).is_ok());
+        settled.warnings.push(match old {
+            Some((_, old)) => {
+                settled.reverted.push((*label, old.clone()));
+                format!(
+                    "{shown} is already used by another app, so {label} keeps {}",
+                    display_accelerator(&canonical_accelerator(old))
+                )
+            }
+            None => format!(
+                "{label} is on, but its shortcut {shown} is already used by another app. Pick another one"
+            ),
+        });
+    }
+    settled
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Registers like Windows does: a key another app holds is refused.
+    fn settle_with_taken(new: &[Binding], old: &[Binding], taken: &str) -> (Settled, Vec<String>) {
+        let mut live = Vec::new();
+        let settled = settle(new, old, &mut |key| {
+            if key == taken {
+                return Err("already registered".into());
+            }
+            live.push(key.to_string());
+            Ok(())
+        });
+        (settled, live)
+    }
+
+    #[test]
+    fn a_taken_replay_key_does_not_block_the_other_keys() {
+        let old = [b(LABEL_SNIP, "Alt+Z")];
+        let new = [b(LABEL_REPLAY, "Alt+F10"), b(LABEL_SNIP, "Alt+Q")];
+        let (settled, live) = settle_with_taken(&new, &old, "Alt+F10");
+        assert_eq!(live, ["Alt+Q"]);
+        assert!(settled.reverted.is_empty(), "{settled:?}");
+        assert_eq!(settled.warnings.len(), 1);
+        assert!(settled.warnings[0].contains("Instant replay") && settled.warnings[0].contains("Alt+F10"));
+    }
+
+    #[test]
+    fn an_action_keeps_its_old_key_when_the_new_one_is_taken() {
+        let old = [b(LABEL_SNIP, "Alt+Z"), b(LABEL_RECORD, "Alt+R")];
+        let new = [b(LABEL_SNIP, "Alt+Q"), b(LABEL_RECORD, "Alt+R")];
+        let (settled, live) = settle_with_taken(&new, &old, "Alt+Q");
+        assert_eq!(live, ["Alt+R", "Alt+Z"]);
+        assert_eq!(settled.reverted, [(LABEL_SNIP, "Alt+Z".to_string())]);
+        assert!(settled.warnings[0].contains("Alt+Z"), "{settled:?}");
+    }
+
+    #[test]
+    fn the_popup_key_can_be_changed() {
+        let mut s = AppSettings::default();
+        assert_eq!(s.hotkey_palette, "Alt+C");
+        s.hotkey_palette = "Alt+X".into();
+        assert!(settings_bindings(&s).contains(&b(LABEL_PALETTE, "Alt+X")));
+        s.hotkey_palette = "Shift+X".into();
+        assert!(validate_bindings(&settings_bindings(&s)).is_err());
+    }
 
     fn b(label: &'static str, accel: &str) -> Binding {
         (label, accel.to_string())
@@ -610,7 +685,7 @@ mod tests {
         let mut s = AppSettings::default();
         s.hotkey_clipboard = "alt+c".into();
         let e = validate_bindings(&settings_bindings(&s)).unwrap_err();
-        assert!(e.contains("Toggle UI") && e.contains("Command palette"), "{e}");
+        assert!(e.contains("Toggle UI") && e.contains("second key"), "{e}");
     }
 
     #[test]

@@ -82,13 +82,13 @@ function SectionLabel({ children, className }: { children: ReactNode; className?
   );
 }
 
-/** Floating Win+V-style clipboard history (Alt+C / Ctrl+Shift+D). */
+/** Floating Win+V-style clipboard history. */
 export function CommandPalette() {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<ClipboardItem[]>([]);
   const [selected, setSelected] = useState(0);
   const [loading, setLoading] = useState(false);
-  const [dockHotkey, setDockHotkey] = useState("Ctrl+Shift+D");
+  const [hotkeys, setHotkeys] = useState("Alt+C · Ctrl+Shift+D");
   const [directPaste, setDirectPaste] = useState(false);
   const [prefs, setPrefs] = useState<UiPrefs>(DEFAULT_UI_PREFS);
   const [cursor, setCursor] = useState<Point | null>(null);
@@ -109,6 +109,12 @@ export function CommandPalette() {
   const panelRef = useRef<HTMLDivElement>(null);
   const ignoreBlurRef = useRef(false);
   const searchSeqRef = useRef(0);
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  // The search the shown results answer (null = none yet) and the one being fetched. Enter must
+  // never paste a result of an older search.
+  const resultsForRef = useRef<string | null>(null);
+  const searchingRef = useRef<{ query: string; done: Promise<ClipboardItem[] | null> } | null>(null);
   const confirmTimerRef = useRef<number | undefined>(undefined);
   // Emoji / GIF / kaomoji / symbol panels handle their own arrow keys and Enter
   const panelKeyRef = useRef<PanelKeyHandler | null>(null);
@@ -120,7 +126,11 @@ export function CommandPalette() {
   useThemeSync({
     effects: false,
     onSettings: (s) => {
-      setDockHotkey(formatHotkeyLabel(s.hotkeyDock || "Control+Shift+D"));
+      setHotkeys(
+        [s.hotkeyPalette || "Alt+C", s.hotkeyDock || "Control+Shift+D"]
+          .map(formatHotkeyLabel)
+          .join(" · ")
+      );
       setDirectPaste(s.directPasteEnabled ?? false);
       setPrefs(normalizeUiPrefs(s.uiPrefs));
     },
@@ -134,20 +144,35 @@ export function CommandPalette() {
   const placement = useCursorPlacement(panelRef, atCursor && !drag.pos ? cursor : null);
   const cardWidth = prefs.paletteWidth - 24;
 
-  const runSearch = useCallback(async (q: string) => {
+  /** Resolves to the results, or null when a newer search replaced this one or it failed. */
+  const runSearch = useCallback((q: string): Promise<ClipboardItem[] | null> => {
     const seq = ++searchSeqRef.current;
-    setLoading(true);
-    try {
-      const items = await searchClipboard(q, maxItemsRef.current);
-      if (seq !== searchSeqRef.current) return;
-      setResults(items);
-      setSelected(0);
-    } catch (err) {
-      console.error(err);
-      if (seq === searchSeqRef.current) setResults([]);
-    } finally {
-      if (seq === searchSeqRef.current) setLoading(false);
-    }
+    const search = async () => {
+      setLoading(true);
+      try {
+        const items = await searchClipboard(q, maxItemsRef.current);
+        if (seq !== searchSeqRef.current) return null;
+        resultsForRef.current = q;
+        setResults(items);
+        setSelected(0);
+        return items;
+      } catch (err) {
+        console.error(err);
+        if (seq === searchSeqRef.current) {
+          resultsForRef.current = q;
+          setResults([]);
+        }
+        return null;
+      } finally {
+        if (seq === searchSeqRef.current) {
+          searchingRef.current = null;
+          setLoading(false);
+        }
+      }
+    };
+    const done = search();
+    if (seq === searchSeqRef.current) searchingRef.current = { query: q, done };
+    return done;
   }, []);
 
   const refreshPasteTarget = useCallback(async () => {
@@ -207,6 +232,7 @@ export function CommandPalette() {
       setError(null);
       setNotice(null);
       disarmClear();
+      resultsForRef.current = null; // what it showed last time may be out of date
       void runSearch("");
       // capture_target_now ran before this event, so the tracked app is the one you came from
       void refreshPasteTarget();
@@ -237,12 +263,20 @@ export function CommandPalette() {
     };
   }, [runSearch, dismiss, disarmClear, refreshPasteTarget]);
 
-  // Also re-runs when the item-count pref changes.
   useEffect(() => {
     if (tab !== "clipboard") return;
-    const t = window.setTimeout(() => void runSearch(query), 100);
+    const t = window.setTimeout(() => {
+      // Enter may have started this search already
+      if (searchingRef.current?.query !== query && resultsForRef.current !== query) {
+        void runSearch(query);
+      }
+    }, 100);
     return () => window.clearTimeout(t);
-  }, [query, prefs.paletteMaxItems, runSearch, tab]);
+  }, [query, runSearch, tab]);
+
+  useEffect(() => {
+    void runSearch(queryRef.current);
+  }, [prefs.paletteMaxItems, runSearch]);
 
   function switchTab(next: PaletteTab) {
     if (next === tab) return;
@@ -356,8 +390,22 @@ export function CommandPalette() {
     setTransform(next ?? null);
   }
 
-  async function activate(index: number, mode: PasteMode = "paste", fieldFill = false) {
-    const item = results[index];
+  /** Enter: act on what the typed search finds, waiting for it when it is still running. */
+  async function activateSelected(mode: PasteMode, fieldFill = false) {
+    if (picked.length > 0 || resultsForRef.current === query) {
+      await activate(results[selected], mode, fieldFill);
+      return;
+    }
+    const running = searchingRef.current;
+    const found = await (running?.query === query ? running.done : runSearch(query));
+    if (found?.[0] && queryRef.current === query) await activate(found[0], mode, fieldFill);
+  }
+
+  async function activate(
+    item: ClipboardItem | undefined,
+    mode: PasteMode = "paste",
+    fieldFill = false
+  ) {
     if (!item && picked.length === 0) return;
     // Opt-in: without Direct paste, only stage the clipboard and close
     const effective: PasteMode = directPaste ? mode : "copyOnly";
@@ -454,7 +502,7 @@ export function CommandPalette() {
       const index = Number(e.code.slice(5)) - 1;
       if (results[index]) {
         e.preventDefault();
-        void activate(index);
+        void activate(results[index]);
       }
       return;
     }
@@ -498,15 +546,15 @@ export function CommandPalette() {
         return;
       }
     }
-    if (e.key === "Enter" && (results.length > 0 || picked.length > 0)) {
+    if (e.key === "Enter") {
       e.preventDefault();
       if (e.ctrlKey || e.metaKey) {
-        void activate(selected, "copyOnly");
+        void activateSelected("copyOnly");
       } else if (e.shiftKey) {
         // keystroke mode: type it out, or walk form fields when several are picked
-        void activate(selected, picked.length > 1 ? "paste" : "typeOut", picked.length > 1);
+        void activateSelected(picked.length > 1 ? "paste" : "typeOut", picked.length > 1);
       } else {
-        void activate(selected, "paste");
+        void activateSelected("paste");
       }
     }
   }
@@ -729,7 +777,7 @@ export function CommandPalette() {
                       togglePick(item.id);
                       return;
                     }
-                    void activate(index);
+                    void activate(results[index]);
                   }}
                   onTogglePin={(e) => void handlePin(item.id, e)}
                 />
@@ -793,7 +841,7 @@ export function CommandPalette() {
             {footerHint}
           </span>
           <span className="shrink-0 font-mono text-fg-muted">
-            Alt+C · {dockHotkey}
+            {hotkeys}
           </span>
         </div>
       </div>

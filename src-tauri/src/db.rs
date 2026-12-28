@@ -182,6 +182,12 @@ pub struct AppSettings {
     /// Show the mouse pointer in screen recordings.
     #[serde(default = "default_true")]
     pub record_cursor: bool,
+    /// Never store copies made in a password manager, even when it does not mark them.
+    #[serde(default = "default_true")]
+    pub ignore_password_managers: bool,
+    /// Opens the clipboard popup, next to `hotkey_dock`.
+    #[serde(default = "default_hotkey_palette")]
+    pub hotkey_palette: String,
     /// Milliseconds to wait before snip overlay (e.g. 3000).
     #[serde(default = "default_snip_delay_ms")]
     pub snip_delay_ms: u32,
@@ -358,6 +364,10 @@ fn default_hotkey_dock() -> String {
     DEFAULT_HOTKEY_DOCK.to_string()
 }
 
+fn default_hotkey_palette() -> String {
+    "Alt+C".into()
+}
+
 pub fn default_sidebar_tabs() -> Vec<String> {
     vec![
         "all".into(),
@@ -439,6 +449,8 @@ impl Default for AppSettings {
             ignore_list: Vec::new(),
             snip_delay_enabled: false,
             record_cursor: true,
+            ignore_password_managers: true,
+            hotkey_palette: default_hotkey_palette(),
             snip_delay_ms: default_snip_delay_ms(),
             sidebar_tabs: default_sidebar_tabs(),
             auto_translate_enabled: false,
@@ -1041,6 +1053,13 @@ impl Database {
             .get_setting("snip_delay_enabled")?
             .map(|v| v == "1")
             .unwrap_or(false);
+        let ignore_password_managers = self
+            .get_setting("ignore_password_managers")?
+            .map(|v| v != "0")
+            .unwrap_or(true);
+        let hotkey_palette = self
+            .get_setting("hotkey_palette")?
+            .unwrap_or_else(default_hotkey_palette);
         let record_cursor = self
             .get_setting("record_cursor")?
             .map(|v| v == "1")
@@ -1127,6 +1146,8 @@ impl Database {
             ignore_list,
             snip_delay_enabled,
             record_cursor,
+            ignore_password_managers,
+            hotkey_palette,
             snip_delay_ms,
             sidebar_tabs,
             auto_translate_enabled,
@@ -1231,6 +1252,11 @@ impl Database {
         let ignore_json = serde_json::to_string(&ignore).unwrap_or_else(|_| "[]".to_string());
         self.set_setting("ignore_list", &ignore_json)?;
         self.set_setting("record_cursor", if settings.record_cursor { "1" } else { "0" })?;
+        self.set_setting(
+            "ignore_password_managers",
+            if settings.ignore_password_managers { "1" } else { "0" },
+        )?;
+        self.set_setting("hotkey_palette", &settings.hotkey_palette)?;
         self.set_setting(
             "snip_delay_enabled",
             if settings.snip_delay_enabled {
@@ -1784,6 +1810,50 @@ impl Database {
         Err("database is busy — try saving again".into())
     }
 
+    /// Put a translation in place of the plain text it was made from. None when that item was
+    /// deleted or edited in the meantime, or when the same translation is already stored.
+    pub fn replace_with_translation(
+        &self,
+        id: i64,
+        original: &str,
+        content: &str,
+        preview: &str,
+    ) -> Result<Option<ClipboardItem>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let stored: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM items WHERE content_type = 'translated' AND content = ?1)",
+                [content],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if stored {
+            conn.execute(
+                "DELETE FROM items WHERE id = ?1 AND content_type = 'text' AND content = ?2 AND is_pinned = 0",
+                params![id, original],
+            )
+            .map_err(|e| e.to_string())?;
+            let _ = conn.execute(
+                "DELETE FROM items_fts WHERE rowid = ?1 AND NOT EXISTS (SELECT 1 FROM items WHERE id = ?1)",
+                [id],
+            );
+            return Ok(None);
+        }
+        let updated = conn
+            .execute(
+                "UPDATE items SET content = ?1, preview = ?2, content_type = 'translated'
+                 WHERE id = ?3 AND content_type = 'text' AND content = ?4",
+                params![content, preview, id, original],
+            )
+            .map_err(|e| e.to_string())?;
+        if updated == 0 {
+            return Ok(None);
+        }
+        let _ = Self::fts_upsert_conn(&conn, id, "translated", content, preview);
+        drop(conn);
+        self.get(id)
+    }
+
     fn try_update_text_content(
         &self,
         id: i64,
@@ -1866,6 +1936,46 @@ fn system_uptime_secs() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_translation_replaces_only_the_text_it_was_made_from() {
+        let db = Database::open(temp_db("translate")).unwrap();
+        let item = db.insert("text", "hej verden", "hej verden").unwrap();
+        let done = db
+            .replace_with_translation(item.id, "hej verden", "hello world\n\nhej verden", "hello")
+            .unwrap()
+            .expect("replaced");
+        assert_eq!((done.id, done.content_type.as_str()), (item.id, "translated"));
+        assert_eq!(db.search_clipboard("hello", 5).unwrap().len(), 1);
+
+        // edited while the translator was working
+        let edited = db.insert("text", "en", "en").unwrap();
+        db.update_text_content(edited.id, "to").unwrap();
+        assert!(db.replace_with_translation(edited.id, "en", "one", "one").unwrap().is_none());
+        assert_eq!(db.get(edited.id).unwrap().unwrap().content, "to");
+
+        // the same text copied again must not leave two equal translations
+        let again = db.insert("text", "hej verden", "hej verden").unwrap();
+        assert!(db
+            .replace_with_translation(again.id, "hej verden", "hello world\n\nhej verden", "hello")
+            .unwrap()
+            .is_none());
+        assert!(db.get(again.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn password_manager_and_popup_key_settings_are_saved() {
+        let db = Database::open(temp_db("newsettings")).unwrap();
+        let mut s = db.get_settings().unwrap();
+        assert!(s.ignore_password_managers);
+        assert_eq!(s.hotkey_palette, "Alt+C");
+        s.ignore_password_managers = false;
+        s.hotkey_palette = "Alt+X".into();
+        db.save_settings(&s).unwrap();
+        let s = db.get_settings().unwrap();
+        assert!(!s.ignore_password_managers);
+        assert_eq!(s.hotkey_palette, "Alt+X");
+    }
 
     /// Large-library timing check (not a pass/fail perf gate; prints timings).
     /// Run: `cargo test --lib large_library -- --ignored --nocapture`
