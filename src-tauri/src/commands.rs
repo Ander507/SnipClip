@@ -946,6 +946,9 @@ pub fn update_settings(
     _hotkeys: State<'_, Arc<HotkeyState>>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
+    if db.is_locked() {
+        return Err(crate::password::LOCKED.into());
+    }
     let previous = db.get_settings().unwrap_or_default();
     let hotkeys_changed = previous.hotkey_clipboard != settings.hotkey_clipboard
         || previous.hotkey_snip != settings.hotkey_snip
@@ -994,12 +997,7 @@ pub fn update_settings(
             Err(e) => eprintln!("history prune skipped: {e}"),
         }
     }
-    clipboard::set_ignore_list(settings.ignore_list.clone());
-    clipboard::configure_auto_translate(
-        settings.auto_translate_enabled,
-        &settings.auto_translate_target_lang,
-    );
-    clipboard::configure_auto_eval_math(settings.auto_eval_math);
+    clipboard::apply_settings(&settings);
 
     #[cfg(desktop)]
     {
@@ -1087,12 +1085,14 @@ async fn blocking<T: Send + 'static>(
 
 /// Back up the library to one user-chosen file, encrypted if a vault password is set.
 #[tauri::command]
-pub async fn export_vault(app: AppHandle, path: String) -> Result<BackupSummary, String> {
+pub async fn export_vault(
+    app: AppHandle,
+    db: State<'_, Arc<Database>>,
+    path: String,
+) -> Result<BackupSummary, String> {
     let app_data = app_data_dir(&app)?;
-    if crate::vault::is_vault_locked(&app_data) {
-        return Err("Unlock your library before backing it up.".into());
-    }
-    blocking(move || backup::export_with_own_password(&app_data, Path::new(&path))).await
+    let db = db.inner().clone();
+    blocking(move || backup::export_library(&app_data, &db, Path::new(&path))).await
 }
 
 /// Check a backup and report what is in it. Nothing changes until `confirm_vault_import`.
@@ -1176,119 +1176,80 @@ pub fn copy_text(text: String) -> Result<(), String> {
     clipboard::write_text_to_clipboard(trimmed)
 }
 
-/// Set or change the vault password. Re-encrypts the vault with the new password.
-/// Empty password removes the lock (decrypts and clears the hash).
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultStatus {
+    locked: bool,
+    /// The library is encrypted on disk.
+    protected: bool,
+    /// A v1.8.1 password is set that never protected the library.
+    inactive_password: bool,
+    /// Folder holding older, unencrypted copies of the library.
+    readable_backups: Option<String>,
+}
+
+fn read_vault_status(app_data: &Path, db: &Database) -> Result<VaultStatus, String> {
+    let locked = db.is_locked();
+    Ok(VaultStatus {
+        locked,
+        protected: locked || db.key().is_some(),
+        inactive_password: db.has_legacy_password()?,
+        readable_backups: crate::password::readable_backups(app_data)
+            .map(|p| p.display().to_string()),
+    })
+}
+
 #[tauri::command]
-pub fn set_vault_password(
+pub fn vault_status(
+    app: AppHandle,
+    db: State<'_, Arc<Database>>,
+) -> Result<VaultStatus, String> {
+    read_vault_status(&app_data_dir(&app)?, &db)
+}
+
+/// Set or change the vault password. An empty password removes it.
+#[tauri::command]
+pub async fn set_vault_password(
+    app: AppHandle,
+    db: State<'_, Arc<Database>>,
+    password: String,
+) -> Result<VaultStatus, String> {
+    let app_data = app_data_dir(&app)?;
+    let db = db.inner().clone();
+    blocking(move || {
+        let password = Some(password.as_str()).filter(|p| !p.is_empty());
+        crate::password::set_password(&app_data, &db, password)?;
+        read_vault_status(&app_data, &db)
+    })
+    .await
+}
+
+/// Unlock the library, then load what startup could not read from it.
+#[tauri::command]
+pub async fn unlock_vault(
     app: AppHandle,
     db: State<'_, Arc<Database>>,
     password: String,
 ) -> Result<(), String> {
-    use crate::vault;
-    let app_data = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())?;
-    let db_path = app_data.join("snipclip.db");
-
-    let password_empty = password.is_empty();
-
-    // Fully locked at rest (plain DB wiped): must decrypt before clearing/changing.
-    if vault::is_vault_locked(&app_data) {
-        let enc_path = app_data.join("snipclip.db.enc");
-        if password_empty {
-            return Err("enter your password to unlock before removing it".into());
+    let app_data = app_data_dir(&app)?;
+    let db = db.inner().clone();
+    blocking(move || {
+        crate::password::unlock(&app_data, &db, &password)?;
+        let settings = db.get_settings()?;
+        clipboard::apply_settings(&settings);
+        if let Err(e) = hotkeys::apply_hotkeys(&app, &settings) {
+            let _ = app.emit("hotkey-conflict", &serde_json::json!({ "message": e }));
         }
-        let unlocked = vault::decrypt_vault(&enc_path, &password)?;
-        db.reopen(&unlocked)?;
-    }
-
-    let mut settings = db.get_settings()?;
-    if password_empty {
-        settings.vault_password_hash = None;
-        settings.vault_password_salt = None;
-        vault::clear_session();
-        let enc_path = app_data.join("snipclip.db.enc");
-        let _ = std::fs::remove_file(&enc_path);
-    } else {
-        let salt = settings
-            .vault_password_salt
-            .as_ref()
-            .filter(|s| s.len() >= vault::SALT_LEN)
-            .map(|s| {
-                let mut out = [0u8; vault::SALT_LEN];
-                out.copy_from_slice(&s[..vault::SALT_LEN]);
-                out
-            })
-            .unwrap_or_else(vault::generate_salt);
-        let hash = vault::hash_password(&password, &salt);
-        settings.vault_password_hash = Some(hash.to_vec());
-        settings.vault_password_salt = Some(salt.to_vec());
-        // Flush WAL so the on-disk bytes match the open connection.
-        let _ = db.checkpoint();
-        // Snapshot encrypt without wiping — SQLite still has the plain file open.
-        vault::encrypt_vault(&db_path, &password, &salt, false)?;
-    }
-    db.save_settings(&settings)?;
-    let _ = app.emit(
-        "vault-lock-changed",
-        &serde_json::json!({
-            "locked": vault::is_vault_locked(&app_data),
-            "passwordSet": settings.vault_password_hash.is_some(),
-        }),
-    );
-    Ok(())
-}
-
-/// Decrypt the vault on launch. Called from the frontend after the user enters a password.
-#[tauri::command]
-pub fn unlock_vault(
-    app: AppHandle,
-    db: State<'_, Arc<Database>>,
-    password: String,
-) -> Result<(), String> {
-    use crate::vault;
-    let app_data = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())?;
-    let enc_path = app_data.join("snipclip.db.enc");
-    if !enc_path.exists() {
-        return Err("vault is not locked".into());
-    }
-    let unlocked = vault::decrypt_vault(&enc_path, &password)?;
-    db.reopen(&unlocked)?;
-    if let Ok(app_data) = app.path().app_data_dir() {
-        let _ = std::fs::remove_file(app_data.join("snipclip.unlocking.db"));
-    }
-    // Keep hash/salt in settings so the UI knows a password is configured.
-    let mut settings = db.get_settings()?;
-    if settings.vault_password_hash.is_none() || settings.vault_password_salt.is_none() {
-        let salt = vault::generate_salt();
-        let hash = vault::hash_password(&password, &salt);
-        settings.vault_password_hash = Some(hash.to_vec());
-        settings.vault_password_salt = Some(salt.to_vec());
-        let _ = db.save_settings(&settings);
-    }
-    let _ = app.emit(
-        "vault-lock-changed",
-        &serde_json::json!({ "locked": false, "passwordSet": true }),
-    );
-    // Launch read the placeholder DB's default settings — every window needs the real theme now.
-    crate::themes::sync_window_backgrounds(&app, &settings);
-    let _ = app.emit("settings-changed", ());
-    Ok(())
-}
-
-/// True when `snipclip.db.enc` exists and the plain DB does not.
-#[tauri::command]
-pub fn is_vault_locked(app: AppHandle) -> bool {
-    let app_data = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())
-        .unwrap_or_default();
-    crate::vault::is_vault_locked(&app_data)
+        crate::replay::apply_settings(&settings);
+        crate::themes::sync_window_backgrounds(&app, &settings);
+        let _ = app.emit("vault-lock-changed", &serde_json::json!({ "locked": false }));
+        let _ = app.emit("settings-changed", ());
+        if let Err(e) = db.check_and_run_auto_clear() {
+            eprintln!("auto-clear skipped: {e}");
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[derive(serde::Serialize)]

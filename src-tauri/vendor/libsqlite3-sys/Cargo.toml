@@ -1,0 +1,34 @@
+# libsqlite3-sys 0.30.1 with its bundled SQLite replaced by SQLite3 Multiple Ciphers.
+# See README.md.
+[package]
+name = "libsqlite3-sys"
+version = "0.30.1"
+authors = ["The rusqlite developers"]
+edition = "2021"
+license = "MIT"
+links = "sqlite3"
+build = "build.rs"
+publish = false
+
+[features]
+default = ["min_sqlite_version_3_14_0"]
+bundled = []
+bundled_bindings = []
+min_sqlite_version_3_14_0 = []
+unlock_notify = []
+# rusqlite names these; none of them are supported here.
+bundled-windows = []
+bundled-sqlcipher = []
+bundled-sqlcipher-vendored-openssl = []
+buildtime_bindgen = []
+sqlcipher = []
+loadable_extension = []
+preupdate_hook = []
+session = []
+in_gecko = []
+with-asan = []
+wasm32-wasi-vfs = []
+
+[build-dependencies]
+cc = "1.1.6"
+sqlite3mc-src = "=208.0.0"

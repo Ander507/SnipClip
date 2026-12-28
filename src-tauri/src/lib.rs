@@ -8,6 +8,7 @@ mod hotkeys;
 mod klipy;
 mod math;
 mod ocr;
+mod password;
 mod paste;
 mod recorder_bar;
 mod recording;
@@ -131,7 +132,7 @@ pub fn run() {
             commands::take_startup_notice,
             commands::set_vault_password,
             commands::unlock_vault,
-            commands::is_vault_locked,
+            commands::vault_status,
             commands::copy_text_from_image,
             commands::extract_text_from_image,
             commands::run_ocr,
@@ -216,7 +217,7 @@ pub fn run() {
             if at_rest_locked {
                 let _ = app.emit(
                     "vault-lock-changed",
-                    &serde_json::json!({ "locked": true, "passwordSet": true }),
+                    &serde_json::json!({ "locked": true }),
                 );
             }
 
@@ -266,7 +267,8 @@ pub fn run() {
             // Autostart / --minimized: sit in tray only (hotkeys still work)
             let start_minimized =
                 std::env::args().any(|a| a == "--minimized" || a == "--autostart");
-            if start_minimized {
+            // A locked library saves nothing, so ask for the password instead of hiding.
+            if start_minimized && !at_rest_locked {
                 if let Some(main) = app.get_webview_window("main") {
                     let _ = main.hide();
                 }
@@ -358,22 +360,9 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app_handle, event| {
+        .run(|_, event| {
             if let RunEvent::Exit = event {
                 replay::stop();
-                // Encrypt + wipe plain DB when a vault password is active this session.
-                if let Ok(app_data) = app_handle.path().app_data_dir() {
-                    let db_path = app_data.join("snipclip.db");
-                    if vault::has_session() && db_path.exists() {
-                        if let Some(db) = app_handle.try_state::<Arc<Database>>() {
-                            let _ = db.checkpoint();
-                        }
-                        if let Err(e) = vault::encrypt_vault_with_session(&db_path, true) {
-                            eprintln!("vault encrypt on exit failed: {e}");
-                        }
-                    }
-                    let _ = std::fs::remove_file(app_data.join("snipclip.unlocking.db"));
-                }
             }
         });
 }

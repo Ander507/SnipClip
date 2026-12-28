@@ -382,7 +382,7 @@ export async function cancelVaultImport(): Promise<void> {
 }
 
 export type StartupNotice = {
-  kind: "restored" | "restore-failed" | "recovered";
+  kind: "restored" | "restore-failed" | "recovered" | "password-inactive";
   message: string;
 };
 
@@ -390,7 +390,22 @@ export async function takeStartupNotice(): Promise<StartupNotice | null> {
   return invoke("take_startup_notice");
 }
 
-export async function setVaultPassword(password: string): Promise<void> {
+export type VaultStatus = {
+  locked: boolean;
+  /** The library is encrypted on disk. */
+  protected: boolean;
+  /** A password from v1.8.1 or earlier is set that never protected the library. */
+  inactivePassword: boolean;
+  /** Folder holding older, unencrypted copies of the library, if there are any. */
+  readableBackups: string | null;
+};
+
+export function vaultStatus(): Promise<VaultStatus> {
+  return invoke("vault_status");
+}
+
+/** Set or change the vault password. An empty password removes it. */
+export function setVaultPassword(password: string): Promise<VaultStatus> {
   return invoke("set_vault_password", { password });
 }
 
@@ -398,9 +413,6 @@ export async function unlockVault(password: string): Promise<void> {
   return invoke("unlock_vault", { password });
 }
 
-export function isVaultLocked(): Promise<boolean> {
-  return invoke("is_vault_locked");
-}
 
 export function copyTextFromImage(id: number): Promise<string> {
   return invoke("copy_text_from_image", { id });

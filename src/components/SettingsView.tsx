@@ -17,7 +17,6 @@ import {
   EyeOff,
   LayoutGrid,
   Lock,
-  Unlock,
   Search,
   X,
   Monitor,
@@ -54,7 +53,6 @@ import {
   getSettings,
   updateSettings,
   getRunningApps,
-  setVaultPassword as setVaultPasswordCmd,
   openUrl,
   replayStatus,
 } from "../lib/api";
@@ -71,6 +69,7 @@ import {
   type ThemePreference,
 } from "../lib/theme";
 import { BackupSettings } from "./BackupSettings";
+import { VaultPasswordSettings } from "./VaultPasswordSettings";
 import { ThemeEditor } from "./ThemeEditor";
 import { SelectDropdown } from "./SelectDropdown";
 import { getVersion } from "@tauri-apps/api/app";
@@ -405,10 +404,6 @@ function isDirty(a: AppSettings, b: AppSettings) {
     a.snipDelayEnabled !== b.snipDelayEnabled ||
     a.snipDelayMs !== b.snipDelayMs ||
     JSON.stringify(a.sidebarTabs ?? []) !== JSON.stringify(b.sidebarTabs ?? []) ||
-    JSON.stringify(a.vaultPasswordHash ?? []) !==
-      JSON.stringify(b.vaultPasswordHash ?? []) ||
-    JSON.stringify(a.vaultPasswordSalt ?? []) !==
-      JSON.stringify(b.vaultPasswordSalt ?? []) ||
     a.autoTranslateEnabled !== b.autoTranslateEnabled ||
     a.autoTranslateTargetLang !== b.autoTranslateTargetLang ||
     a.autoEvalMath !== b.autoEvalMath ||
@@ -462,9 +457,6 @@ export function SettingsView({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [availableVersion, setAvailableVersion] = useState<string | null>(null);
-  const [vaultPassword, setVaultPassword] = useState("");
-  const [vaultBusy, setVaultBusy] = useState(false);
-  const [vaultMessage, setVaultMessage] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -751,8 +743,6 @@ export function SettingsView({
     setDraft({
       ...DEFAULT_SETTINGS,
       lastCleanup: draft.lastCleanup,
-      vaultPasswordHash: draft.vaultPasswordHash,
-      vaultPasswordSalt: draft.vaultPasswordSalt,
     });
   }
 
@@ -768,55 +758,6 @@ export function SettingsView({
     window.addEventListener("keydown", onSaveKey);
     return () => window.removeEventListener("keydown", onSaveKey);
   }, []);
-
-  async function handleLockVault() {
-    if (!vaultPassword || vaultBusy) return;
-    setVaultBusy(true);
-    setVaultMessage(null);
-    try {
-      await setVaultPasswordCmd(vaultPassword);
-      setVaultPassword("");
-      setSavedFlash(true);
-      setVaultMessage(
-        "Password saved. The vault encrypts when you quit SnipClip — keep the password safe."
-      );
-      // Refresh settings so vaultPasswordHash is visible to the rest of the UI
-      const next = await getSettings();
-      const normalized = normalizeSettings(next);
-      setSettings(normalized);
-      setDraft(normalized);
-      onSaved(normalized);
-      setTimeout(() => setSavedFlash(false), 2000);
-      setTimeout(() => setVaultMessage(null), 6000);
-    } catch (err) {
-      setVaultMessage(String(err));
-    } finally {
-      setVaultBusy(false);
-    }
-  }
-
-  async function handleUnlockVault() {
-    if (vaultBusy) return;
-    setVaultBusy(true);
-    setVaultMessage(null);
-    try {
-      await setVaultPasswordCmd("");
-      setVaultPassword("");
-      setSavedFlash(true);
-      setVaultMessage("Vault password removed.");
-      const next = await getSettings();
-      const normalized = normalizeSettings(next);
-      setSettings(normalized);
-      setDraft(normalized);
-      onSaved(normalized);
-      setTimeout(() => setSavedFlash(false), 2000);
-      setTimeout(() => setVaultMessage(null), 4000);
-    } catch (err) {
-      setVaultMessage(String(err));
-    } finally {
-      setVaultBusy(false);
-    }
-  }
 
   async function applySidebarTabs(nextTabs: string[]) {
     if (!draft || !settings) return;
@@ -2096,62 +2037,7 @@ export function SettingsView({
         </SettingsSection>
 
         <SettingsSection id="password" query={search}>
-          <div>
-            <h3 className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
-              <Lock size={11} /> Vault password
-            </h3>
-            <p className="mt-1 text-[12px] text-fg-muted">
-              Protects your whole clipboard library (All / Text / Images / …) — there is no separate
-              Vault tab. With a password set, the library encrypts when you quit SnipClip. Keep it
-              safe; there is no recovery.
-            </p>
-          </div>
-          <div className="space-y-3 rounded-lg border border-line bg-raised px-4 py-3">
-            {Boolean(draft.vaultPasswordHash?.length) ? (
-              <button
-                type="button"
-                onClick={() => void handleUnlockVault()}
-                disabled={vaultBusy}
-                className="inline-flex items-center gap-1.5 rounded-md border border-line bg-hover px-3 py-2 text-[12px] font-medium text-fg-secondary transition hover:bg-muted disabled:opacity-50"
-              >
-                <Unlock size={12} /> Remove vault password
-              </button>
-            ) : (
-              <>
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  value={vaultPassword}
-                  onChange={(e) => setVaultPassword(e.target.value)}
-                  disabled={vaultBusy}
-                  placeholder="New password"
-                  className="w-full rounded-md border border-line bg-inset px-3 py-2 text-[13px] text-fg outline-none placeholder:text-fg-faint focus:border-accent"
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleLockVault()}
-                  disabled={vaultBusy || !vaultPassword}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-2 text-[12px] font-semibold text-accent-fg hover:brightness-110 disabled:opacity-50"
-                >
-                  <Lock size={12} /> Set vault password
-                </button>
-              </>
-            )}
-            {vaultMessage && (
-              <p
-                className={clsx(
-                  "text-[12px] leading-relaxed",
-                  vaultMessage.toLowerCase().includes("safe") ||
-                    vaultMessage.toLowerCase().includes("saved") ||
-                    vaultMessage.toLowerCase().includes("removed")
-                    ? "font-medium text-accent"
-                    : "text-danger"
-                )}
-              >
-                {vaultMessage}
-              </p>
-            )}
-          </div>
+          <VaultPasswordSettings />
         </SettingsSection>
 
         <SettingsSection id="cleanup" query={search}>

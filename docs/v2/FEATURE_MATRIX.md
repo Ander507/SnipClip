@@ -23,7 +23,7 @@ Competitor cells are what the vendor documents, not what we tested. Nothing here
 | Paste queue | ◐ multi-select paste | ○ | ? | ● |
 | Text expansion | ○ | ○ | ? | ● |
 | QR codes | ○ | ○ | ● create [D3] | ● create and read |
-| Encrypted at rest | **◐ broken**, see AUDIT V1 | ? | ? | ● |
+| Encrypted at rest | ◐ in v1.8.1 (AUDIT V1); ● on `v2` | ? | ? | ● |
 | Backup and restore | **○ broken**, see AUDIT V2 and V3 | ○ | ? | ● |
 
 ## Screenshots

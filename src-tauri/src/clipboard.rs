@@ -78,6 +78,16 @@ fn poll_interval_ms() -> u64 {
     }
 }
 
+/// Apply the settings the clipboard monitor uses.
+pub fn apply_settings(settings: &crate::db::AppSettings) {
+    set_ignore_list(settings.ignore_list.clone());
+    configure_auto_translate(
+        settings.auto_translate_enabled,
+        &settings.auto_translate_target_lang,
+    );
+    configure_auto_eval_math(settings.auto_eval_math);
+}
+
 pub fn set_ignore_list(names: Vec<String>) {
     *ignore_list().lock() = crate::db::normalize_ignore_list(names);
 }
@@ -527,12 +537,7 @@ pub fn start_monitor(app: AppHandle) {
 
     if let Some(db) = app.try_state::<Arc<Database>>() {
         if let Ok(settings) = db.get_settings() {
-            set_ignore_list(settings.ignore_list);
-            configure_auto_translate(
-                settings.auto_translate_enabled,
-                &settings.auto_translate_target_lang,
-            );
-            configure_auto_eval_math(settings.auto_eval_math);
+            apply_settings(&settings);
         }
     }
 

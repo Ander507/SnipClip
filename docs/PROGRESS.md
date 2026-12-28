@@ -9,7 +9,7 @@
 - [x] Code audits: `docs/v2/audit/` (backend, capture, frontend)
 - [x] `docs/v2/AUDIT.md`, `docs/v2/FEATURE_MATRIX.md`
 - [x] Baseline for startup, idle, popup and search: `docs/v2/BENCHMARKS.md` (provisional, PC was busy)
-- [ ] Reproduce V1 and R1-R3 in the running app
+- [ ] Reproduce R1-R3 in the running app
 - [x] Run `cargo test --lib` (81 passed before the V2 changes) and `node scripts/detect-fixtures.mjs`
 - [ ] Replay benchmark, game FPS impact, competitor comparison
 - [ ] Phase 2: architecture. Follow "Recommended order" in AUDIT.md
@@ -17,18 +17,27 @@
 **Fixes, in the AUDIT.md order:**
 
 - [x] 1. Safe data: backup, restore, startup recovery, schema version, single instance (V2, V3, B4, P1, B20). `src-tauri/src/backup.rs`, `src/components/BackupSettings.tsx`. 102 Rust tests pass.
-- [ ] 2. Vault: V1, U5, U6, B23. The password still does not lock the library.
+- [x] 2. Vault: V1, U5, U6, B23. The library file is encrypted at all times. `src-tauri/src/password.rs`, `vault.rs`, `vendor/libsqlite3-sys`, `src/components/VaultPasswordSettings.tsx`. 111 Rust tests pass; set, crash, unlock, "Not now", remove and old `.enc` conversion were checked in the real app on a test profile.
+- [x] Extra: long unbroken text froze the window (AUDIT T1, in the public v1.8.1)
 - [ ] 3. Recordings: R1, R2, R3, P9, P10, S5
 - [ ] 4. Clipboard capture: S1, P2, P3
 
 Known limits of step 1: folders under `backups` are never deleted automatically, and restoring an encrypted backup through the UI is covered by backend tests only.
+
+How the vault works now:
+
+- `snipclip.db` is plain, or encrypted with SQLite3 Multiple Ciphers. The key comes from the password and a salt in the file's first 16 bytes. Neither the key nor a hash is stored.
+- Changing the password writes a new file, checks it, then swaps it in. A readable old copy is deleted, because keeping it would defeat the password.
+- A v1.8.1 password never locked anything, so nobody is locked out on upgrade: the app says so at each start until the password is set again or removed.
+- Old `.enc` files are converted when unlocked, and the original is kept in `backups`.
+- Known limits: copies made before a password was set (`backups`, exports) stay readable, and Settings says so for `backups`. Deleted data can be recoverable from the disk itself. Recordings are not encrypted. Nothing is captured while locked.
 
 Rules learned:
 
 - Benchmarks and builds make the owner's PC lag. Ask before running them.
 - Never run a test build with the real app identifier. Use `com.ander507.snipclip.bench` and `scripts/bench/bench.py`, which redirects app data, temp files and media.
 - Replay deletes `%TEMP%\snipclip-replay` when it starts. The owner has footage there from 2026-12-28.
-- Do not fix the vault's file deletion (V1) alone. Other bugs would then lose data.
+- To open an encrypted library in tests, use `Database::open_with_key`. Ordinary SQLite tools cannot read it.
 
 ---
 

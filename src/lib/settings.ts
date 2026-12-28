@@ -22,8 +22,6 @@ export function normalizeAppSettings(s: AppSettings): AppSettings {
     snipDelayEnabled: s.snipDelayEnabled ?? false,
     snipDelayMs: s.snipDelayMs ?? 3000,
     sidebarTabs: s.sidebarTabs ?? DEFAULT_SETTINGS.sidebarTabs,
-    vaultPasswordHash: s.vaultPasswordHash ?? null,
-    vaultPasswordSalt: s.vaultPasswordSalt ?? null,
     autoTranslateEnabled: s.autoTranslateEnabled ?? false,
     autoTranslateTargetLang: s.autoTranslateTargetLang ?? "en",
     autoEvalMath: s.autoEvalMath ?? false,

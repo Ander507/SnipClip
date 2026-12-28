@@ -35,6 +35,8 @@ IDs such as B1, C1 and F1 point to the full reports, which hold the evidence and
 ## Critical
 
 ### V1. The vault password does not lock the vault
+**Fixed on `v2` (2026-12-28)**, together with U5, U6 and B23. The text below describes v1.8.1.
+
 **Reproduced in part** · B1, B6, B11 · `lib.rs:355-368`, `vault.rs`, `commands.rs:1169-1228`
 
 - On exit the app writes an encrypted copy, then tries to delete the readable database. SQLite still has that file open, so Windows refuses. The error is ignored.
@@ -192,9 +194,13 @@ The memory figure decides the architecture. SnipClip's own process uses 57 MB; t
 
 - AES-256-GCM is used correctly, with a fresh nonce for every write and a sound Argon2id setup.
 - Updates must be signed. All SQL values are bound. Clipboard content is never rendered as HTML.
-- No deadlocks were found, and no input was found that crashes the text tools.
+- No deadlocks were found. (Correction: the audit also said no text could break the text tools. That was wrong, see T1.)
 - Replay at native resolution on NVIDIA and AMD keeps frames on the GPU until they are encoded.
 - Pinned items are never deleted automatically.
+
+## Found after the audit
+
+**T1. A long word freezes the window. Fixed on `v2` (`dd72bd1`); v1.8.1 is affected, v1.8.0 is not.** A pattern in `src/lib/codeDetect.ts` that looks for one-line CSS took cubic time on unbroken text. One 2,000-character token took over a second, and detection runs for every clip in the list. Ten such clips froze the main window at every launch, for as long as they were in the list. `scripts/detect-fixtures.mjs` now fails if any of its worst-case texts takes over 200 ms.
 
 ## Recommended order
 

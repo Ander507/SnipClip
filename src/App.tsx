@@ -1,3 +1,4 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ask, message } from "@tauri-apps/plugin-dialog";
@@ -29,7 +30,7 @@ import {
   getClipboardPaused,
   toggleClipboardPaused,
   copyTextFromImage,
-  isVaultLocked,
+  vaultStatus,
   takeStartupNotice,
   unlockVault,
   showMainWindow,
@@ -284,9 +285,9 @@ function App() {
         void refreshCounts();
         void isOcrAvailable().then(setOcrAvailable).catch(console.error);
         void getClipboardPaused().then(setClipboardPaused).catch(console.error);
-        void isVaultLocked()
-          .then((locked) => {
-            if (locked) {
+        void vaultStatus()
+          .then((vault) => {
+            if (vault.locked) {
               setVaultLocked(true);
               void emit("vault-locked");
             }
@@ -1528,9 +1529,9 @@ You can restore it from the Recycle Bin.`,
             }}
             className="w-full max-w-sm rounded-xl border border-line-strong bg-raised p-5 shadow-2xl"
           >
-            <h2 className="text-[14px] font-semibold text-fg">Vault locked</h2>
+            <h2 className="text-[14px] font-semibold text-fg">Library locked</h2>
             <p className="mt-1 text-[12px] text-fg-muted">
-              Enter your password to decrypt the vault.
+              Enter your vault password. Until then, nothing you copy is saved.
             </p>
             <input
               type="password"
@@ -1539,7 +1540,7 @@ You can restore it from the Recycle Bin.`,
               value={vaultPassword}
               onChange={(e) => setVaultPassword(e.target.value)}
               disabled={vaultUnlocking}
-              placeholder="Password"
+              aria-label="Vault password"
               className="mt-3 w-full rounded-md border border-line bg-inset px-3 py-2 text-[13px] text-fg outline-none placeholder:text-fg-faint focus:border-accent"
             />
             {vaultError && (
@@ -1549,13 +1550,13 @@ You can restore it from the Recycle Bin.`,
               <button
                 type="button"
                 onClick={() => {
-                  setVaultLocked(false);
                   setVaultPassword("");
                   setVaultError(null);
+                  void getCurrentWindow().close();
                 }}
                 className="rounded-md px-3 py-1.5 text-[12px] text-fg-muted hover:bg-hover hover:text-fg"
               >
-                Cancel
+                Not now
               </button>
               <button
                 type="submit"

@@ -79,10 +79,6 @@ export interface AppSettings {
   snipDelayMs: number;
   /** Ordered library tab ids that are visible in the sidebar. */
   sidebarTabs: string[];
-  /** Argon2id hash of the vault password (never the password itself). null = no lock. */
-  vaultPasswordHash: number[] | null;
-  /** 16-byte salt for the vault password hash. null = no lock. */
-  vaultPasswordSalt: number[] | null;
   /** When true, plain text copies are auto-translated (network). Off by default. */
   autoTranslateEnabled: boolean;
   /** ISO 639-1 target language, e.g. "en". */
@@ -156,8 +152,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   snipDelayEnabled: false,
   snipDelayMs: 3000,
   sidebarTabs: ["all", "text", "images", "screenshots", "videos", "math", "links", "pinned"],
-  vaultPasswordHash: null,
-  vaultPasswordSalt: null,
   autoTranslateEnabled: false,
   autoTranslateTargetLang: "en",
   autoEvalMath: false,

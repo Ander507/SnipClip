@@ -61,7 +61,7 @@ Windows 11 ships a clipboard history (`Win+V`). It's a 25-item, cloud-synced, pl
 | No auto-clear | **Schedule purge** of unpinned history (never / reboot / daily / weekly) |
 | No command palette | **`Alt+C`** / **`Ctrl+Shift+D`** floating Win+V-style clipboard |
 | No math | **Opt-in** math badges (clipboard stays raw by default) |
-| No encryption | **Password-protected vault** (AES-256-GCM at rest, Argon2id key) |
+| No encryption | **Password-protected vault** (ChaCha20-Poly1305 at rest, Argon2id key) |
 
 Everything in SnipClip runs locally in Rust: no cloud, no account, no telemetry. Win+V syncs your clipboard to Microsoft. SnipClip keeps yours on your machine.
 
@@ -84,7 +84,7 @@ In snip editor: `B` blur · `R` blackout redact · `Ctrl+Z` undo
 - **Screen recording + in-app trim**: region MP4/GIF with optional Windows desktop audio, then in-app trim/crop/mute/export. Simple MP4 trims use stream-copy for near-instant cuts.
 - **OCR + math auto-solve**: copy text from any image using the built-in Windows Media OCR engine (no bundled model, so the binary stays small). Copy arithmetic and SnipClip evaluates it, puts the answer on your clipboard, and saves the line in the vault. `2×3÷4` becomes `6`.
 - **Customizable sidebar + keyboard shortcuts**: reorder or hide library tabs (All, Text, Images, Screenshots, Videos, Links, Pinned) in Settings. `1`-`7` switch tabs, `↑↓` move, `Enter` copy, `P` pin, `Delete` remove.
-- **Password-protected vault + backup**: lock the vault with a password and it's encrypted at rest with AES-256-GCM. Lose the password and it's gone; there is no recovery. Export the vault to a file, or restore one (applies on next launch).
+- **Password-protected vault + backup**: set a password and your clips, screenshots and settings stay encrypted on disk, even while SnipClip runs. Recordings are separate video files and are not encrypted. Lose the password and it's gone; there is no recovery. Export the vault to a file, or restore one (applies on next launch).
 - **Tray-first**: global shortcuts, launch at login, signed updates, custom themes.
 
 <p align="center">

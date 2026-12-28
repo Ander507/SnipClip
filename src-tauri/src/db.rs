@@ -1,7 +1,9 @@
 use chrono::{DateTime, Utc};
+use crate::vault::VaultKey;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 pub const DEFAULT_HOTKEY_CLIPBOARD: &str = "Control+Shift+V";
@@ -183,12 +185,6 @@ pub struct AppSettings {
     /// Ordered library tab ids that are visible in the sidebar.
     #[serde(default = "default_sidebar_tabs")]
     pub sidebar_tabs: Vec<String>,
-    /// Argon2id hash of the vault password (never the password itself). Empty = no lock.
-    #[serde(default)]
-    pub vault_password_hash: Option<Vec<u8>>,
-    /// 16-byte salt for the vault password hash. Empty = no lock.
-    #[serde(default)]
-    pub vault_password_salt: Option<Vec<u8>>,
     /// When true, plain text copies are auto-translated into `auto_translate_target_lang`.
     #[serde(default)]
     pub auto_translate_enabled: bool,
@@ -441,8 +437,6 @@ impl Default for AppSettings {
             snip_delay_enabled: false,
             snip_delay_ms: default_snip_delay_ms(),
             sidebar_tabs: default_sidebar_tabs(),
-            vault_password_hash: None,
-            vault_password_salt: None,
             auto_translate_enabled: false,
             auto_translate_target_lang: default_auto_translate_target_lang(),
             auto_eval_math: false,
@@ -513,22 +507,35 @@ pub fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
     conn.query_row("PRAGMA user_version", [], |r| r.get(0))
 }
 
-/// The key a library's own password settings give, if it has a password.
-pub fn stored_vault_key(conn: &Connection) -> Option<crate::vault::VaultKey> {
+/// The key v1.8.1 stored next to the clips it was meant to protect.
+pub fn legacy_vault_key(conn: &Connection) -> Option<VaultKey> {
     let bytes = |name: &str| -> Option<Vec<u8>> {
         let json: String = conn
             .query_row("SELECT value FROM settings WHERE key = ?1", [name], |r| r.get(0))
             .ok()?;
         serde_json::from_str(&json).ok()
     };
-    Some(crate::vault::VaultKey {
+    Some(VaultKey {
         key: bytes("vault_password_hash")?.try_into().ok()?,
         salt: bytes("vault_password_salt")?.try_into().ok()?,
     })
 }
 
+pub fn forget_legacy_password(conn: &Connection) -> Result<(), String> {
+    conn.execute(
+        "DELETE FROM settings WHERE key IN ('vault_password_hash', 'vault_password_salt')",
+        [],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
 pub struct Database {
     conn: Mutex<Connection>,
+    /// Set while the library is encrypted.
+    key: Mutex<Option<VaultKey>>,
+    /// The connection is an empty in-memory stand-in until the password is entered.
+    locked: AtomicBool,
 }
 
 /// Created after `move_content_last`, because rebuilding the table drops its indexes.
@@ -543,37 +550,101 @@ const ITEM_INDEXES: &str = "
 
 impl Database {
     pub fn open(path: PathBuf) -> Result<Self, String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let conn = Connection::open(&path).map_err(|e| e.to_string())?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|e| e.to_string())?;
+        Self::from_connection(Self::connect(&path, None)?, None, false)
+    }
+
+    #[cfg(test)]
+    pub fn open_with_key(path: &Path, key: VaultKey) -> Result<Self, String> {
+        Self::from_connection(Self::connect(path, Some(&key))?, Some(key), false)
+    }
+
+    /// Stand-in for a library whose password has not been entered. It touches no files and
+    /// refuses clips and settings, which would be lost.
+    pub fn locked_placeholder() -> Result<Self, String> {
+        let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
         Self::apply_schema(&conn)?;
+        Self::from_connection(conn, None, true)
+    }
+
+    fn from_connection(
+        conn: Connection,
+        key: Option<VaultKey>,
+        locked: bool,
+    ) -> Result<Self, String> {
         let db = Self {
             conn: Mutex::new(conn),
+            key: Mutex::new(key),
+            locked: AtomicBool::new(locked),
         };
         db.ensure_default_settings()?;
         db.ensure_fts_populated()?;
         Ok(db)
     }
 
-    /// Swap the live connection to a newly decrypted DB file (after unlock).
-    pub fn reopen(&self, path: &Path) -> Result<(), String> {
+    /// Open a library file and bring its layout up to date.
+    pub fn connect(path: &Path, key: Option<&VaultKey>) -> Result<Connection, String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
         let conn = Connection::open(path).map_err(|e| e.to_string())?;
+        if let Some(key) = key {
+            crate::vault::apply_key(&conn, key).map_err(|e| e.to_string())?;
+        }
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|e| e.to_string())?;
+        if let Err(e) = schema_version(&conn) {
+            let unreadable = e.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase);
+            return Err(if key.is_some() && unreadable {
+                crate::password::WRONG_PASSWORD.into()
+            } else {
+                e.to_string()
+            });
+        }
         Self::apply_schema(&conn)?;
-        *self.conn.lock().map_err(|e| e.to_string())? = conn;
+        Ok(conn)
+    }
+
+    /// Replace the stand-in with the real library.
+    pub fn unlock_with(&self, conn: Connection, key: VaultKey) -> Result<(), String> {
+        self.exclusive(|slot, slot_key| {
+            *slot = conn;
+            *slot_key = Some(key);
+            Ok(())
+        })?;
+        self.locked.store(false, Ordering::SeqCst);
         self.ensure_default_settings()?;
-        self.ensure_fts_populated()?;
+        self.ensure_fts_populated()
+    }
+
+    /// Run `work` with nothing else able to use the library.
+    pub fn exclusive<T>(
+        &self,
+        work: impl FnOnce(&mut Connection, &mut Option<VaultKey>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut key = self.key.lock().map_err(|e| e.to_string())?;
+        work(&mut conn, &mut key)
+    }
+
+    pub fn key(&self) -> Option<VaultKey> {
+        self.key.lock().ok().and_then(|k| *k)
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.locked.load(Ordering::SeqCst)
+    }
+
+    fn refuse_if_locked(&self) -> Result<(), String> {
+        if self.is_locked() {
+            return Err(crate::password::LOCKED.into());
+        }
         Ok(())
     }
 
-    pub fn checkpoint(&self) -> Result<(), String> {
+    /// True while the password v1.8.1 stored is still in the settings.
+    pub fn has_legacy_password(&self) -> Result<bool, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-            .map_err(|e| e.to_string())
+        Ok(legacy_vault_key(&conn).is_some())
     }
 
     /// Keep a copy of the library as it was before a layout change rewrites its table.
@@ -594,13 +665,8 @@ impl Database {
         let name = format!("before-upgrade-v{version}-{}.db", chrono::Local::now().format("%Y%m%d-%H%M%S"));
         let (dest, tmp) = (dir.join(&name), dir.join(format!("{name}.tmp")));
         let _ = std::fs::remove_file(&tmp);
-        let copied = conn
-            .execute("VACUUM INTO ?1", [tmp.to_string_lossy()])
-            .map_err(|e| e.to_string())
-            .and_then(|_| match stored_vault_key(conn) {
-                Some(key) => crate::vault::encrypt_file(&tmp, &key, &crate::vault::enc_db_path(&dest)),
-                None => std::fs::rename(&tmp, &dest).map_err(|e| e.to_string()),
-            });
+        let copied = crate::vault::copy_into(conn, &tmp, legacy_vault_key(conn).as_ref())
+            .and_then(|()| std::fs::rename(&tmp, &dest).map_err(|e| e.to_string()));
         let _ = std::fs::remove_file(&tmp);
         copied.map_err(failed)
     }
@@ -981,16 +1047,6 @@ impl Database {
             .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
             .map(normalize_sidebar_tabs)
             .unwrap_or_else(default_sidebar_tabs);
-        let vault_password_hash = self
-            .get_setting("vault_password_hash")?
-            .and_then(|raw| {
-                serde_json::from_str::<Vec<u8>>(&raw).ok()
-            });
-        let vault_password_salt = self
-            .get_setting("vault_password_salt")?
-            .and_then(|raw| {
-                serde_json::from_str::<Vec<u8>>(&raw).ok()
-            });
         let auto_translate_enabled = self
             .get_setting("auto_translate_enabled")?
             .map(|v| v == "1")
@@ -1064,8 +1120,6 @@ impl Database {
             snip_delay_enabled,
             snip_delay_ms,
             sidebar_tabs,
-            vault_password_hash,
-            vault_password_salt,
             auto_translate_enabled,
             auto_translate_target_lang,
             auto_eval_math,
@@ -1109,6 +1163,7 @@ impl Database {
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<(), String> {
+        self.refuse_if_locked()?;
         self.set_setting("hotkey_clipboard", &settings.hotkey_clipboard)?;
         self.set_setting("hotkey_snip", &settings.hotkey_snip)?;
         self.set_setting("hotkey_record", &settings.hotkey_record)?;
@@ -1181,20 +1236,6 @@ impl Database {
         let tabs = normalize_sidebar_tabs(settings.sidebar_tabs.clone());
         let tabs_json = serde_json::to_string(&tabs).unwrap_or_else(|_| "[]".to_string());
         self.set_setting("sidebar_tabs", &tabs_json)?;
-        if let Some(hash) = &settings.vault_password_hash {
-            let hash_json =
-                serde_json::to_string(hash).unwrap_or_else(|_| "[]".to_string());
-            self.set_setting("vault_password_hash", &hash_json)?;
-        } else {
-            self.set_setting("vault_password_hash", "")?;
-        }
-        if let Some(salt) = &settings.vault_password_salt {
-            let salt_json =
-                serde_json::to_string(salt).unwrap_or_else(|_| "[]".to_string());
-            self.set_setting("vault_password_salt", &salt_json)?;
-        } else {
-            self.set_setting("vault_password_salt", "")?;
-        }
         self.set_setting(
             "auto_translate_enabled",
             if settings.auto_translate_enabled {
@@ -1365,6 +1406,7 @@ impl Database {
         preview: &str,
         meta: &ItemMeta,
     ) -> Result<ClipboardItem, String> {
+        self.refuse_if_locked()?;
         // Read cap before taking the items lock (get_setting uses the same mutex)
         let max_history = self
             .get_setting("max_history")?

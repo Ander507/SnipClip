@@ -1,11 +1,11 @@
 //! Backup, restore and startup recovery for the clipboard library.
 
 use crate::db::{self, Database};
-use crate::vault::{self, VaultKey};
+use crate::password::{self, NEW, OLD};
+use crate::vault::{self, FileKind, VaultKey};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use serde::Serialize;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -22,7 +22,7 @@ pub struct BackupSummary {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartupNotice {
-    /// `restored`, `restore-failed` or `recovered`
+    /// `restored`, `restore-failed`, `recovered` or `password-inactive`
     pub kind: String,
     pub message: String,
 }
@@ -36,24 +36,25 @@ pub struct OpenedLibrary {
 /// Held for as long as the process owns the library; the OS releases it on a crash too.
 pub struct LibraryLock(#[allow(dead_code)] File);
 
-const PLAIN: &str = "snipclip.db";
-const ENCRYPTED: &str = "snipclip.db.enc";
+pub const PLAIN: &str = "snipclip.db";
+/// Where v1.8.1 kept an encrypted library.
+pub const ENCRYPTED: &str = "snipclip.db.enc";
 /// Every file that makes up the current library.
 const LIBRARY_FILES: [&str; 4] = [PLAIN, "snipclip.db-wal", "snipclip.db-shm", ENCRYPTED];
 /// Same name as v1.8.1 used, so a restore staged there is still picked up (and now checked).
 const STAGED: &str = "snipclip.db.import";
-const STAGED_ENCRYPTED: &str = "snipclip.db.enc.import";
 const PENDING: &str = "snipclip.db.import.pending";
-const PENDING_ENCRYPTED: &str = "snipclip.db.enc.import.pending";
 const EXPORT_TMP: &str = "snipclip.db.export.tmp";
-const PLACEHOLDER: &str = "snipclip.unlocking.db";
-const BACKUPS: &str = "backups";
+pub const BACKUPS: &str = "backups";
 const IN_PROGRESS: &str = "restore-in-progress";
 
 const DAMAGED: &str = "This backup is damaged and can't be restored. Your current library is unchanged.";
+const PASSWORD_INACTIVE: &str = "Your vault password was not protecting your library: earlier \
+    versions left a readable copy on your disk. Open Settings > Vault password to set it again, or \
+    to remove it.";
 const NOT_A_BACKUP: &str = "This file is not a SnipClip backup.";
 
-enum Problem {
+pub enum Problem {
     Damaged,
     NotALibrary,
     Newer,
@@ -62,7 +63,7 @@ enum Problem {
 }
 
 impl Problem {
-    fn message(self) -> String {
+    pub fn message(self) -> String {
         match self {
             Problem::Damaged => DAMAGED.into(),
             Problem::NotALibrary => NOT_A_BACKUP.into(),
@@ -81,17 +82,20 @@ impl From<rusqlite::Error> for Problem {
     }
 }
 
-fn open_existing(path: &Path) -> rusqlite::Result<Connection> {
+fn open_existing(path: &Path, key: Option<&VaultKey>) -> rusqlite::Result<Connection> {
     let conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
+    if let Some(key) = key {
+        vault::apply_key(&conn, key)?;
+    }
     conn.busy_timeout(Duration::from_secs(5))?;
     Ok(conn)
 }
 
 /// Checks that `conn` is an undamaged library this version can read, and counts its clips.
-fn check(conn: &Connection) -> Result<BackupSummary, Problem> {
+pub fn check(conn: &Connection) -> Result<BackupSummary, Problem> {
     let result: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
     if result != "ok" {
         return Err(Problem::Damaged);
@@ -117,18 +121,17 @@ fn check(conn: &Connection) -> Result<BackupSummary, Problem> {
     Ok(BackupSummary { items, pinned, ..Default::default() })
 }
 
-fn check_file(path: &Path) -> Result<BackupSummary, Problem> {
-    let conn = open_existing(path)?;
-    let summary = check(&conn)?;
+fn check_file(path: &Path, key: Option<&VaultKey>) -> Result<BackupSummary, Problem> {
+    let conn = open_existing(path, key)?;
+    let mut summary = check(&conn)?;
+    summary.encrypted = key.is_some();
     // Fold a WAL copied along with the file back in, so the result is one self-contained file.
     conn.query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(()))?;
     Ok(summary)
 }
 
-fn is_sqlite(path: &Path) -> Result<bool, String> {
-    let mut head = [0u8; 16];
-    let mut f = File::open(path).map_err(|e| format!("The file could not be read: {e}"))?;
-    Ok(f.read_exact(&mut head).is_ok() && &head == b"SQLite format 3\0")
+fn kind_of(path: &Path) -> Result<FileKind, String> {
+    vault::file_kind(path).map_err(|e| format!("The file could not be read: {e}"))
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -139,45 +142,39 @@ fn remove_if_present(path: &Path) {
     let _ = fs::remove_file(path);
 }
 
-fn remove_with_sidecars(path: &Path) {
+pub fn remove_with_sidecars(path: &Path) {
     for suffix in ["", "-wal", "-shm", "-journal"] {
         remove_if_present(&vault::sidecar(path, suffix));
     }
 }
 
-/// Write the whole library to `dest` as one file, encrypted when `key` is given. `dest` is only
-/// replaced once the new backup is complete and has been checked.
-pub fn export(app_data: &Path, key: Option<VaultKey>, dest: &Path) -> Result<BackupSummary, String> {
+/// Write the whole library to `dest` as one file, encrypted if the library has a password. `dest`
+/// is only replaced once the new backup is complete and has been checked.
+pub fn export_library(app_data: &Path, db: &Database, dest: &Path) -> Result<BackupSummary, String> {
+    if db.is_locked() {
+        return Err(password::LOCKED.into());
+    }
     if dest.parent().is_some_and(|p| same_file(p, app_data)) {
         return Err("Choose a different folder: this one holds SnipClip's own data.".into());
     }
     let tmp = app_data.join(EXPORT_TMP);
     remove_with_sidecars(&tmp);
     let result = (|| {
-        {
+        let key = {
             // A second connection reads a consistent snapshot without holding up the app.
-            let live = open_existing(&app_data.join(PLAIN)).map_err(|e| e.to_string())?;
-            live.execute("VACUUM INTO ?1", [tmp.to_string_lossy()])
-                .map_err(|e| format!("Could not create the backup: {e}"))?;
-        }
-        let mut summary = check_file(&tmp).map_err(Problem::message)?;
-        summary.encrypted = key.is_some();
-        match key {
-            Some(key) => vault::encrypt_file(&tmp, &key, dest)?,
-            None => vault::write_atomic(dest, &fs::read(&tmp).map_err(|e| e.to_string())?)?,
-        }
+            let own = db.key();
+            let live = open_existing(&app_data.join(PLAIN), own.as_ref()).map_err(|e| e.to_string())?;
+            // A v1.8.1 password didn't protect the library, but it can protect the backup.
+            let legacy = db::legacy_vault_key(&live);
+            vault::copy_into(&live, &tmp, legacy.as_ref())?;
+            legacy.or(own)
+        };
+        let summary = check_file(&tmp, key.as_ref()).map_err(Problem::message)?;
+        vault::write_atomic(dest, &fs::read(&tmp).map_err(|e| e.to_string())?)?;
         Ok(summary)
     })();
     remove_with_sidecars(&tmp);
     result
-}
-
-/// `export`, encrypted with the library's own password if it has one.
-pub fn export_with_own_password(app_data: &Path, dest: &Path) -> Result<BackupSummary, String> {
-    let live = open_existing(&app_data.join(PLAIN)).map_err(|e| e.to_string())?;
-    let key = db::stored_vault_key(&live);
-    drop(live);
-    export(app_data, key, dest)
 }
 
 /// Copy a backup next to the library and check it. Nothing changes until `confirm_import`.
@@ -191,20 +188,40 @@ pub fn prepare_import(
         return Err("This is the library you are using now. Choose a backup instead.".into());
     }
     let pending = app_data.join(PENDING);
-    let result = if is_sqlite(src)? {
-        copy_with_wal(src, &pending).and_then(|()| check_file(&pending).map_err(Problem::message))
-    } else {
-        let Some(password) = password else {
-            return Ok(BackupSummary { needs_password: true, encrypted: true, ..Default::default() });
+    let result = (|| {
+        let key = match (kind_of(src)?, password) {
+            (FileKind::Missing, _) => return Err(NOT_A_BACKUP.into()),
+            (FileKind::Plain, _) => {
+                copy_with_wal(src, &pending)?;
+                None
+            }
+            (_, None) => {
+                return Ok(BackupSummary { needs_password: true, encrypted: true, ..Default::default() })
+            }
+            (FileKind::Encrypted, Some(password)) => {
+                copy_with_wal(src, &pending)?;
+                let key = VaultKey::for_file(src, password)?;
+                let conn = open_existing(&pending, Some(&key)).map_err(|e| e.to_string())?;
+                if let Err(e) = db::schema_version(&conn) {
+                    return Err(match e.sqlite_error_code() {
+                        Some(ErrorCode::NotADatabase) => password::WRONG_PASSWORD.into(),
+                        _ => Problem::from(e).message(),
+                    });
+                }
+                Some(key)
+            }
+            (FileKind::Other, Some(password)) => {
+                let old = vault::open_legacy(src, password)?;
+                let key = VaultKey::new(password);
+                vault::copy_into(&old, &pending, Some(&key))?;
+                let copy = open_existing(&pending, Some(&key)).map_err(|e| e.to_string())?;
+                check(&copy).map_err(Problem::message)?;
+                db::forget_legacy_password(&copy)?;
+                Some(key)
+            }
         };
-        let checked = vault::decrypt_to(src, password, &pending)
-            .and_then(|()| check_file(&pending).map_err(Problem::message));
-        remove_with_sidecars(&pending); // the readable copy was only needed for the check
-        checked.and_then(|summary| {
-            fs::copy(src, app_data.join(PENDING_ENCRYPTED)).map_err(|e| e.to_string())?;
-            Ok(BackupSummary { encrypted: true, ..summary })
-        })
-    };
+        check_file(&pending, key.as_ref()).map_err(Problem::message)
+    })();
     if result.is_err() {
         cancel_import(app_data);
     }
@@ -224,26 +241,19 @@ fn copy_with_wal(src: &Path, dest: &Path) -> Result<(), String> {
 
 /// Let the prepared restore replace the library on the next start.
 pub fn confirm_import(app_data: &Path) -> Result<(), String> {
-    for (pending, staged, other) in [
-        (PENDING, STAGED, STAGED_ENCRYPTED),
-        (PENDING_ENCRYPTED, STAGED_ENCRYPTED, STAGED),
-    ] {
-        if app_data.join(pending).exists() {
-            fs::rename(app_data.join(pending), app_data.join(staged)).map_err(|e| e.to_string())?;
-            remove_with_sidecars(&app_data.join(other));
-            return Ok(());
-        }
+    let pending = app_data.join(PENDING);
+    if !pending.exists() {
+        return Err("There is no restore to confirm. Choose the backup again.".into());
     }
-    Err("There is no restore to confirm. Choose the backup again.".into())
+    fs::rename(pending, app_data.join(STAGED)).map_err(|e| e.to_string())
 }
 
 pub fn cancel_import(app_data: &Path) {
     remove_with_sidecars(&app_data.join(PENDING));
-    remove_if_present(&app_data.join(PENDING_ENCRYPTED));
 }
 
 /// A new dated folder under `backups`; never one that already exists.
-fn dated_dir(app_data: &Path, prefix: &str) -> PathBuf {
+pub fn dated_dir(app_data: &Path, prefix: &str) -> PathBuf {
     let base = format!("{prefix}-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
     let backups = app_data.join(BACKUPS);
     let mut dir = backups.join(&base);
@@ -256,7 +266,7 @@ fn dated_dir(app_data: &Path, prefix: &str) -> PathBuf {
 }
 
 /// Move whichever of `files` exist. Never overwrites, and undoes itself on failure.
-fn move_files(files: &[&str], from: &Path, to: &Path) -> Result<(), String> {
+pub fn move_files(files: &[&str], from: &Path, to: &Path) -> Result<(), String> {
     fs::create_dir_all(to).map_err(|e| e.to_string())?;
     let mut moved: Vec<&str> = Vec::new();
     for f in files.iter().filter(|f| from.join(f).exists()) {
@@ -284,18 +294,34 @@ fn restore_failed(why: &str) -> Option<StartupNotice> {
     notice("restore-failed", format!("The backup was not restored. Your library is unchanged. {why}"))
 }
 
+/// Encrypt a library whose v1.8.1 password never protected it. Others are left alone.
+fn seal(library: &Path) -> Result<(), String> {
+    if kind_of(library)? != FileKind::Plain {
+        return Ok(());
+    }
+    let sealed = vault::sidecar(library, ".sealed");
+    remove_with_sidecars(&sealed);
+    {
+        let conn = open_existing(library, None).map_err(|e| e.to_string())?;
+        let Some(key) = db::legacy_vault_key(&conn) else {
+            return Ok(());
+        };
+        let before = check(&conn).map_err(Problem::message)?;
+        vault::copy_into(&conn, &sealed, Some(&key))?;
+        let after = check_file(&sealed, Some(&key)).map_err(Problem::message)?;
+        if (before.items, before.pinned) != (after.items, after.pinned) {
+            return Err("the encrypted copy is incomplete".into());
+        }
+    }
+    remove_with_sidecars(library);
+    fs::rename(&sealed, library).map_err(|e| e.to_string())
+}
+
 /// Name the replaced library's folder and, if it had a password, leave only an encrypted copy.
 fn finish_restore(app_data: &Path) -> Option<StartupNotice> {
     let progress = app_data.join(BACKUPS).join(IN_PROGRESS);
-    let old = progress.join(PLAIN);
-    let key = open_existing(&old).ok().and_then(|c| db::stored_vault_key(&c));
-    if let Some(key) = key {
-        let sealed = progress.join(ENCRYPTED);
-        // A failed exit may have left an older encrypted copy; the readable one is newer.
-        match vault::encrypt_file(&old, &key, &sealed) {
-            Ok(()) => remove_with_sidecars(&old),
-            Err(e) => eprintln!("replaced library kept unencrypted: {e}"),
-        }
+    if let Err(e) = seal(&progress.join(PLAIN)) {
+        eprintln!("replaced library kept unencrypted: {e}");
     }
     let kept = dated_dir(app_data, "before-restore");
     let kept = if fs::rename(&progress, &kept).is_ok() { kept } else { progress };
@@ -309,21 +335,19 @@ fn finish_restore(app_data: &Path) -> Option<StartupNotice> {
 /// restored one does not open.
 fn apply_restore(app_data: &Path) -> Option<StartupNotice> {
     let progress = app_data.join(BACKUPS).join(IN_PROGRESS);
-    let (staged, target) = if app_data.join(STAGED).exists() {
-        (app_data.join(STAGED), app_data.join(PLAIN))
-    } else if app_data.join(STAGED_ENCRYPTED).exists() {
-        (app_data.join(STAGED_ENCRYPTED), app_data.join(ENCRYPTED))
-    } else if progress.exists() {
+    let (staged, target) = (app_data.join(STAGED), app_data.join(PLAIN));
+    if !staged.exists() {
+        if !progress.exists() {
+            return None;
+        }
         // Interrupted after the new library moved in, or before the old one was moved back.
-        if app_data.join(PLAIN).exists() || app_data.join(ENCRYPTED).exists() {
+        if target.exists() {
             return finish_restore(app_data);
         }
         let _ = move_files(&LIBRARY_FILES, &progress, app_data);
         let _ = fs::remove_dir(&progress);
         return None;
-    } else {
-        return None;
-    };
+    }
 
     let reject = |why: String| {
         let dir = dated_dir(app_data, "rejected-restore");
@@ -334,8 +358,10 @@ fn apply_restore(app_data: &Path) -> Option<StartupNotice> {
         }
         restore_failed(&why)
     };
-    if target.ends_with(PLAIN) {
-        match check_file(&staged) {
+    // An encrypted backup was checked with its password when it was chosen.
+    let encrypted = matches!(kind_of(&staged), Ok(FileKind::Encrypted));
+    if !encrypted {
+        match check_file(&staged, None) {
             Ok(_) => {}
             Err(Problem::Unavailable(e)) => return restore_failed(&e),
             Err(p) => return reject(p.message()),
@@ -343,7 +369,7 @@ fn apply_restore(app_data: &Path) -> Option<StartupNotice> {
     }
 
     // Closing the last connection folds the WAL in, so the old library moves as one file.
-    if let Ok(live) = open_existing(&app_data.join(PLAIN)) {
+    if let Ok(live) = open_existing(&target, None) {
         let _ = live.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
     }
     if let Err(e) = move_files(&LIBRARY_FILES, app_data, &progress) {
@@ -360,7 +386,7 @@ fn apply_restore(app_data: &Path) -> Option<StartupNotice> {
         undo();
         return restore_failed(&e.to_string());
     }
-    if target.ends_with(PLAIN) {
+    if !encrypted {
         if let Err(e) = Database::open(target.clone()) {
             let dir = dated_dir(app_data, "rejected-restore");
             if let Err(e) = move_files(&LIBRARY_FILES, app_data, &dir) {
@@ -382,11 +408,23 @@ pub fn open_library(app_data: &Path) -> Result<OpenedLibrary, String> {
     let mut startup_notice = apply_restore(app_data);
 
     let live = app_data.join(PLAIN);
-    if !vault::is_vault_locked(app_data) {
+    let io = |e: std::io::Error| e.to_string();
+    if vault::file_kind(&live).map_err(io)? == FileKind::Missing && app_data.join(OLD).exists() {
+        // A password change was cut off halfway: the library is still under its temporary name.
+        remove_with_sidecars(&app_data.join(NEW));
+        fs::rename(app_data.join(OLD), &live).map_err(io)?;
+    }
+    if !is_locked(app_data)? {
         match Database::open(live.clone()) {
-            Ok(db) => return Ok(OpenedLibrary { db, locked: false, notice: startup_notice }),
+            Ok(db) => {
+                password::remove_replaced(app_data);
+                if startup_notice.is_none() && db.has_legacy_password()? {
+                    startup_notice = notice("password-inactive", PASSWORD_INACTIVE.into());
+                }
+                return Ok(OpenedLibrary { db, locked: false, notice: startup_notice });
+            }
             Err(e) => {
-                let damaged = open_existing(&live)
+                let damaged = open_existing(&live, None)
                     .map_err(Problem::from)
                     .and_then(|c| check(&c))
                     .is_err_and(|p| matches!(p, Problem::Damaged));
@@ -397,7 +435,8 @@ pub fn open_library(app_data: &Path) -> Result<OpenedLibrary, String> {
         }
         let kept = dated_dir(app_data, "unreadable");
         move_files(&LIBRARY_FILES[..3], app_data, &kept)?;
-        let next = if vault::is_vault_locked(app_data) {
+        let locked = is_locked(app_data)?;
+        let next = if locked {
             "SnipClip will open your last encrypted copy instead; newer clips may be missing."
         } else {
             "SnipClip started with an empty library. You can restore a backup in Settings."
@@ -406,15 +445,21 @@ pub fn open_library(app_data: &Path) -> Result<OpenedLibrary, String> {
             "recovered",
             format!("Your library was damaged and could not be opened. {next} The damaged file is kept in {}", kept.display()),
         );
-        if !vault::is_vault_locked(app_data) {
+        if !locked {
             let db = Database::open(live)?;
             return Ok(OpenedLibrary { db, locked: false, notice: startup_notice });
         }
     }
-    // Commands need a database until `unlock_vault` opens the real one.
-    let placeholder = app_data.join(PLACEHOLDER);
-    remove_with_sidecars(&placeholder);
-    Ok(OpenedLibrary { db: Database::open(placeholder)?, locked: true, notice: startup_notice })
+    Ok(OpenedLibrary { db: Database::locked_placeholder()?, locked: true, notice: startup_notice })
+}
+
+/// The library is encrypted, or only a v1.8.1 encrypted copy is left.
+fn is_locked(app_data: &Path) -> Result<bool, String> {
+    Ok(match kind_of(&app_data.join(PLAIN))? {
+        FileKind::Encrypted => true,
+        FileKind::Missing => app_data.join(ENCRYPTED).exists(),
+        FileKind::Plain | FileKind::Other => false,
+    })
 }
 
 /// Claim the library for this process. `None` means another copy of SnipClip has it.
@@ -434,21 +479,22 @@ pub fn lock_library(app_data: &Path) -> Result<Option<LibraryLock>, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::password::tests::store_legacy_hash;
 
     /// A throwaway app-data folder, removed when the test ends.
-    struct TestDir(PathBuf);
+    pub(crate) struct TestDir(pub(crate) PathBuf);
     impl TestDir {
-        fn new(name: &str) -> Self {
+        pub(crate) fn new(name: &str) -> Self {
             let d = std::env::temp_dir().join(format!("snipclip-backup-{name}-{}", uuid::Uuid::new_v4()));
             fs::create_dir_all(&d).unwrap();
             Self(d)
         }
-        fn live(&self) -> PathBuf {
+        pub(crate) fn live(&self) -> PathBuf {
             self.0.join("snipclip.db")
         }
-        fn library(&self, clips: &[&str]) -> Database {
+        pub(crate) fn library(&self, clips: &[&str]) -> Database {
             let db = Database::open(self.live()).unwrap();
             for c in clips {
                 db.insert("text", c, c).unwrap();
@@ -462,7 +508,7 @@ mod tests {
         }
     }
 
-    fn clips(db: &Database) -> Vec<String> {
+    pub(crate) fn clips(db: &Database) -> Vec<String> {
         let mut v: Vec<String> = db.list(None, None, 100).unwrap().into_iter().map(|i| i.content).collect();
         v.sort();
         v
@@ -470,12 +516,12 @@ mod tests {
     fn clips_at(path: &Path) -> Vec<String> {
         clips(&Database::open(path.to_path_buf()).unwrap())
     }
-    fn key(password: &str) -> VaultKey {
-        let salt = vault::generate_salt();
-        VaultKey { key: vault::hash_password(password, &salt), salt }
+    fn clips_with(path: &Path, password: &str) -> Vec<String> {
+        let key = VaultKey::for_file(path, password).unwrap();
+        clips(&Database::open_with_key(path, key).unwrap())
     }
     /// The one folder under `backups` whose name starts with `prefix`.
-    fn backup_dir(app: &TestDir, prefix: &str) -> PathBuf {
+    pub(crate) fn backup_dir(app: &TestDir, prefix: &str) -> PathBuf {
         let found: Vec<PathBuf> = fs::read_dir(app.0.join("backups"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -485,12 +531,15 @@ mod tests {
         found[0].clone()
     }
     /// A backup file holding `clips`, made outside the app folder under test.
-    fn backup_of(dir: &TestDir, clips: &[&str], key: Option<VaultKey>) -> PathBuf {
-        let _db = dir.library(clips);
+    fn backup_of(dir: &TestDir, clips: &[&str], password: Option<&str>) -> PathBuf {
+        let db = dir.library(clips);
+        if password.is_some() {
+            password::set_password(&dir.0, &db, password).unwrap();
+        }
         let out = dir.0.join("out");
         fs::create_dir_all(&out).unwrap();
         let file = out.join("backup.db");
-        export(&dir.0, key, &file).unwrap();
+        export_library(&dir.0, &db, &file).unwrap();
         file
     }
 
@@ -498,9 +547,9 @@ mod tests {
     fn export_writes_one_file_including_clips_still_in_the_wal() {
         let app = TestDir::new("export");
         let out = TestDir::new("export-out");
-        let _open = app.library(&["one", "two"]);
+        let db = app.library(&["one", "two"]);
         let dest = out.0.join("my backup.db");
-        let summary = export(&app.0, None, &dest).unwrap();
+        let summary = export_library(&app.0, &db, &dest).unwrap();
         assert_eq!((summary.items, summary.encrypted), (2, false));
         assert_eq!(fs::read_dir(&out.0).unwrap().count(), 1, "only the backup itself");
         assert_eq!(clips_at(&dest), ["one", "two"]);
@@ -509,8 +558,8 @@ mod tests {
     #[test]
     fn export_refuses_to_write_over_the_live_library() {
         let app = TestDir::new("export-self");
-        drop(app.library(&["one"]));
-        assert!(export(&app.0, None, &app.live()).unwrap_err().contains("different folder"));
+        let db = app.library(&["one"]);
+        assert!(export_library(&app.0, &db, &app.live()).unwrap_err().contains("different folder"));
         assert_eq!(clips_at(&app.live()), ["one"]);
     }
 
@@ -520,21 +569,10 @@ mod tests {
         let out = TestDir::new("export-missing-out");
         let dest = out.0.join("backup.db");
         fs::write(&dest, b"previous backup").unwrap();
-        assert!(export(&app.0, None, &dest).is_err(), "there is no library to back up");
+        let elsewhere = TestDir::new("export-missing-db");
+        let db = elsewhere.library(&["one"]);
+        assert!(export_library(&app.0, &db, &dest).is_err(), "there is no library to back up");
         assert_eq!(fs::read(&dest).unwrap(), b"previous backup");
-    }
-
-    #[test]
-    fn export_with_a_password_leaves_no_readable_copy() {
-        let app = TestDir::new("export-enc");
-        let out = TestDir::new("export-enc-out");
-        let _open = app.library(&["top secret clip"]);
-        let dest = out.0.join("backup.db");
-        assert!(export(&app.0, Some(key("pw")), &dest).unwrap().encrypted);
-        let bytes = fs::read(&dest).unwrap();
-        assert!(!bytes.windows(15).any(|w| w == b"top secret clip"));
-        let names: Vec<_> = fs::read_dir(&app.0).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-        assert!(names.iter().all(|n| n.starts_with("snipclip.db") && !n.contains("export")), "{names:?}");
     }
 
     #[test]
@@ -611,7 +649,7 @@ mod tests {
     #[test]
     fn encrypted_backup_restores_with_its_password_and_stays_locked() {
         let other = TestDir::new("enc-src");
-        let file = backup_of(&other, &["private"], Some(key("correct")));
+        let file = backup_of(&other, &["private"], Some("correct"));
         let app = TestDir::new("enc");
         drop(app.library(&["current"]));
 
@@ -624,14 +662,9 @@ mod tests {
         confirm_import(&app.0).unwrap();
         let opened = open_library(&app.0).unwrap();
         assert!(opened.locked, "the restored library still asks for its password");
-        assert!(!app.live().exists(), "no readable copy is written");
         let old = backup_dir(&app, "before-restore-");
         assert_eq!(clips_at(&old.join("snipclip.db")), ["current"]);
-        let plain = TestDir::new("enc-check").0.join("x.db");
-        fs::create_dir_all(plain.parent().unwrap()).unwrap();
-        vault::decrypt_to(&app.0.join("snipclip.db.enc"), "correct", &plain).unwrap();
-        assert_eq!(clips_at(&plain), ["private"]);
-        let _ = fs::remove_dir_all(plain.parent().unwrap());
+        assert_eq!(clips_with(&app.live(), "correct"), ["private"]);
     }
 
     #[test]
@@ -726,24 +759,15 @@ mod tests {
         assert!(lock_library(&app.0).unwrap().is_some());
     }
 
-    fn set_password(db: &Database, password: &str) {
-        let k = key(password);
-        let mut settings = db.get_settings().unwrap();
-        settings.vault_password_hash = Some(k.key.to_vec());
-        settings.vault_password_salt = Some(k.salt.to_vec());
-        db.save_settings(&settings).unwrap();
-    }
-
     #[test]
-    fn export_uses_the_librarys_own_password() {
+    fn a_backup_uses_a_password_that_never_locked_the_library() {
         let app = TestDir::new("own-pw");
         let out = TestDir::new("own-pw-out");
         let db = app.library(&["private"]);
-        assert!(!export_with_own_password(&app.0, &out.0.join("a.db")).unwrap().encrypted);
-        set_password(&db, "pw");
-        assert!(export_with_own_password(&app.0, &out.0.join("b.db")).unwrap().encrypted);
-        vault::decrypt_to(&out.0.join("b.db"), "pw", &out.0.join("c.db")).unwrap();
-        assert_eq!(clips_at(&out.0.join("c.db")), ["private"]);
+        assert!(!export_library(&app.0, &db, &out.0.join("a.db")).unwrap().encrypted);
+        store_legacy_hash(&app.live(), "pw");
+        assert!(export_library(&app.0, &db, &out.0.join("b.db")).unwrap().encrypted);
+        assert_eq!(clips_with(&out.0.join("b.db"), "pw"), ["private"]);
     }
 
     #[test]
@@ -751,18 +775,15 @@ mod tests {
         let src = TestDir::new("seal-src");
         let file = backup_of(&src, &["from backup"], None);
         let app = TestDir::new("seal");
-        let db = app.library(&["private"]);
-        set_password(&db, "pw");
-        drop(db);
+        drop(app.library(&["private"]));
+        store_legacy_hash(&app.live(), "pw");
         prepare_import(&app.0, &file, None).unwrap();
         confirm_import(&app.0).unwrap();
         drop(open_library(&app.0).unwrap());
         let old = backup_dir(&app, "before-restore-");
         let names: Vec<_> = fs::read_dir(&old).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(names, ["snipclip.db.enc"]);
-        let plain = src.0.join("check.db");
-        vault::decrypt_to(&old.join("snipclip.db.enc"), "pw", &plain).unwrap();
-        assert_eq!(clips_at(&plain), ["private"]);
+        assert_eq!(names, ["snipclip.db"]);
+        assert_eq!(clips_with(&old.join("snipclip.db"), "pw"), ["private"]);
     }
 
     #[test]

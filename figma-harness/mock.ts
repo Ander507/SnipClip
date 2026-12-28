@@ -674,8 +674,14 @@ async function handle(cmd: string, args: any): Promise<unknown> {
     case "toggle_clipboard_paused":
       paused = !paused;
       return paused;
-    case "is_vault_locked":
-      return false;
+    case "vault_status":
+    case "set_vault_password":
+      return {
+        locked: false,
+        protected: Boolean(args?.password),
+        inactivePassword: false,
+        readableBackups: null,
+      };
     case "take_startup_notice":
       return null;
     case "prepare_vault_import":
