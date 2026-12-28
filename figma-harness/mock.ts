@@ -676,6 +676,12 @@ async function handle(cmd: string, args: any): Promise<unknown> {
       return paused;
     case "is_vault_locked":
       return false;
+    case "take_startup_notice":
+      return null;
+    case "prepare_vault_import":
+      return args?.password || !String(args?.path).endsWith("enc")
+        ? { items: 1284, pinned: 12, encrypted: Boolean(args?.password), needsPassword: false }
+        : { items: 0, pinned: 0, encrypted: true, needsPassword: true };
     case "is_ocr_available":
       return true;
     case "get_running_apps":

@@ -503,6 +503,30 @@ fn escape_like(input: &str) -> String {
         .replace('_', "\\_")
 }
 
+/// Bump when the table layout changes, and add the step to `apply_schema`.
+pub const SCHEMA_VERSION: i64 = 1;
+
+pub const NEWER_VERSION: &str =
+    "This library was made by a newer version of SnipClip. Update SnipClip to open it.";
+
+pub fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+}
+
+/// The key a library's own password settings give, if it has a password.
+pub fn stored_vault_key(conn: &Connection) -> Option<crate::vault::VaultKey> {
+    let bytes = |name: &str| -> Option<Vec<u8>> {
+        let json: String = conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [name], |r| r.get(0))
+            .ok()?;
+        serde_json::from_str(&json).ok()
+    };
+    Some(crate::vault::VaultKey {
+        key: bytes("vault_password_hash")?.try_into().ok()?,
+        salt: bytes("vault_password_salt")?.try_into().ok()?,
+    })
+}
+
 pub struct Database {
     conn: Mutex<Connection>,
 }
@@ -552,7 +576,51 @@ impl Database {
             .map_err(|e| e.to_string())
     }
 
+    /// Keep a copy of the library as it was before a layout change rewrites its table.
+    fn backup_before_upgrade(conn: &Connection, version: i64) -> Result<(), String> {
+        const ADDED: [&str; 5] = ["use_count", "last_used_at", "source_app", "width", "height"];
+        let columns = Self::item_columns(conn)?;
+        let current = columns.last().map(String::as_str) == Some("content")
+            && ADDED.iter().all(|c| columns.iter().any(|have| have == c));
+        let Some(path) = conn.path().filter(|p| !p.is_empty()) else {
+            return Ok(());
+        };
+        if columns.is_empty() || current {
+            return Ok(());
+        }
+        let failed = |e: String| format!("Could not back up the library before upgrading it: {e}");
+        let dir = Path::new(path).with_file_name("backups");
+        std::fs::create_dir_all(&dir).map_err(|e| failed(e.to_string()))?;
+        let name = format!("before-upgrade-v{version}-{}.db", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+        let (dest, tmp) = (dir.join(&name), dir.join(format!("{name}.tmp")));
+        let _ = std::fs::remove_file(&tmp);
+        let copied = conn
+            .execute("VACUUM INTO ?1", [tmp.to_string_lossy()])
+            .map_err(|e| e.to_string())
+            .and_then(|_| match stored_vault_key(conn) {
+                Some(key) => crate::vault::encrypt_file(&tmp, &key, &crate::vault::enc_db_path(&dest)),
+                None => std::fs::rename(&tmp, &dest).map_err(|e| e.to_string()),
+            });
+        let _ = std::fs::remove_file(&tmp);
+        copied.map_err(failed)
+    }
+
+    fn item_columns(conn: &Connection) -> Result<Vec<String>, String> {
+        let mut stmt = conn
+            .prepare("SELECT name FROM pragma_table_info('items')")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
     fn apply_schema(conn: &Connection) -> Result<(), String> {
+        let version = schema_version(conn).map_err(|e| e.to_string())?;
+        if version > SCHEMA_VERSION {
+            return Err(NEWER_VERSION.into());
+        }
+        Self::backup_before_upgrade(conn, version)?;
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
@@ -597,6 +665,10 @@ impl Database {
         let _ = conn.execute("ALTER TABLE items ADD COLUMN height INTEGER", []);
         Self::move_content_last(conn)?;
         conn.execute_batch(ITEM_INDEXES).map_err(|e| e.to_string())?;
+        if version < SCHEMA_VERSION {
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 
@@ -608,16 +680,7 @@ impl Database {
     /// history trim read every image in the vault just to get at `preview`, `is_pinned` and
     /// `created_at`: 60 ms instead of 0.2 ms on a 280 MB vault, and far worse on a cold cache.
     fn move_content_last(conn: &Connection) -> Result<(), String> {
-        let columns: Vec<String> = {
-            let mut stmt = conn
-                .prepare("SELECT name FROM pragma_table_info('items')")
-                .map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(|e| e.to_string())?;
-            rows.filter_map(Result::ok).collect()
-        };
-        if columns.last().map(String::as_str) == Some("content") {
+        if Self::item_columns(conn)?.last().map(String::as_str) == Some("content") {
             return Ok(());
         }
 
@@ -1905,6 +1968,49 @@ hello"),
             .map(Result::unwrap)
             .collect();
         cols
+    }
+
+    #[test]
+    fn new_vault_records_its_schema_version() {
+        let path = temp_db("version");
+        drop(Database::open(path.clone()).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn old_vault_is_backed_up_before_it_is_rebuilt() {
+        let path = temp_db("prebackup");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, content_type TEXT NOT NULL,
+                    content TEXT NOT NULL, preview TEXT NOT NULL,
+                    is_pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+                 INSERT INTO items (content_type, content, preview, created_at)
+                    VALUES ('text', 'first clip', 'first', '2026-01-01T00:00:00+00:00');",
+            )
+            .unwrap();
+        drop(Database::open(path.clone()).unwrap());
+        drop(Database::open(path.clone()).unwrap());
+        let dir = path.parent().unwrap().join("backups");
+        let files: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(files.len(), 1, "one backup, made once: {files:?}");
+        let conn = Connection::open(&files[0]).unwrap();
+        let (sql, content): (String, String) = conn
+            .query_row(
+                "SELECT (SELECT sql FROM sqlite_master WHERE name = 'items'), content FROM items",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(content, "first clip");
+        assert!(sql.find("content TEXT") < sql.find("preview TEXT"), "backup keeps the old layout");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

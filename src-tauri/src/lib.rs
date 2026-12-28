@@ -1,4 +1,5 @@
 mod apps;
+mod backup;
 mod clipboard;
 mod command_palette;
 mod commands;
@@ -35,9 +36,42 @@ use tauri::{
     Emitter, Manager, RunEvent,
 };
 
+/// Show a message the user can read even though no window exists yet, then quit.
+fn fatal(message: &str) -> ! {
+    eprintln!("{message}");
+    #[cfg(windows)]
+    {
+        use windows::core::{w, HSTRING};
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        // SAFETY: both strings outlive the call and there is no owner window.
+        unsafe { MessageBoxW(None, &HSTRING::from(message), w!("SnipClip"), MB_OK | MB_ICONERROR) };
+    }
+    std::process::exit(1)
+}
+
+/// Only one process may use the library. The wait covers a copy that is still shutting down,
+/// for example after "Restart now" or an update.
+fn claim_library(app_data: &std::path::Path) -> backup::LibraryLock {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        match backup::lock_library(app_data) {
+            Ok(Some(lock)) => return lock,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Ok(None) => fatal("SnipClip is already running. Close the other copy and try again."),
+            Err(e) => fatal(&format!("SnipClip could not open its data folder.\n\n{e}")),
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Must stay the first plugin: a second launch shows the running app and quits.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            let _ = commands::show_main_window(app.clone());
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
@@ -91,7 +125,10 @@ pub fn run() {
             commands::get_running_apps,
             commands::category_counts,
             commands::export_vault,
-            commands::import_vault,
+            commands::prepare_vault_import,
+            commands::confirm_vault_import,
+            commands::cancel_vault_import,
+            commands::take_startup_notice,
             commands::set_vault_password,
             commands::unlock_vault,
             commands::is_vault_locked,
@@ -143,52 +180,22 @@ pub fn run() {
                 ))?;
             }
 
-            recording::prewarm_encoder();
-            crate::ocr::prewarm();
-
             let app_data = app
                 .path()
                 .app_data_dir()
                 .expect("failed to resolve app data dir");
-            let db_path = app_data.join("snipclip.db");
-            let enc_path = app_data.join("snipclip.db.enc");
+            app.manage(claim_library(&app_data));
 
-            // Apply a staged vault import (from `import_vault`) before opening the DB.
-            // The staged file may be a plain `snipclip.db` or an encrypted `snipclip.db.enc`.
-            let staged = app_data.join("snipclip.db.import");
-            if staged.exists() {
-                let is_enc = staged.extension().map_or(false, |e| e == "db.enc")
-                    || staged
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.ends_with(".db.enc"));
-                let dest_name = if is_enc { "snipclip.db.enc" } else { "snipclip.db" };
-                let dest = app_data.join(dest_name);
-                let _ = std::fs::rename(&staged, &dest);
-            }
+            recording::prewarm_encoder();
+            crate::ocr::prewarm();
 
-            let at_rest_locked = enc_path.exists() && !db_path.exists();
-            let database = if at_rest_locked {
-                // Placeholder so commands have a State handle until unlock_vault reopens
-                // the real decrypted file.
-                let placeholder = app_data.join("snipclip.unlocking.db");
-                let _ = std::fs::remove_file(&placeholder);
-                match Database::open(placeholder) {
-                    Ok(db) => Arc::new(db),
-                    Err(e) => {
-                        eprintln!("database open failed: {e}");
-                        return Err(e.into());
-                    }
-                }
-            } else {
-                match Database::open(db_path.clone()) {
-                    Ok(db) => Arc::new(db),
-                    Err(e) => {
-                        eprintln!("database open failed: {e}");
-                        return Err(e.into());
-                    }
-                }
-            };
+            let backup::OpenedLibrary { db, locked: at_rest_locked, notice } =
+                match backup::open_library(&app_data) {
+                    Ok(opened) => opened,
+                    Err(e) => fatal(&format!("SnipClip could not open your library.\n\n{e}")),
+                };
+            let database = Arc::new(db);
+            app.manage(parking_lot::Mutex::new(notice));
             app.manage(database.clone());
 
             // The vault window is built here instead of from config: it then only exists once the

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask, message } from "@tauri-apps/plugin-dialog";
 import { emit, listen } from "@tauri-apps/api/event";
 import { TitleBar } from "./components/TitleBar";
 import { Sidebar, LIBRARY_TABS } from "./components/Sidebar";
@@ -30,6 +30,7 @@ import {
   toggleClipboardPaused,
   copyTextFromImage,
   isVaultLocked,
+  takeStartupNotice,
   unlockVault,
   showMainWindow,
   openVideoEditor,
@@ -438,10 +439,12 @@ function App() {
       setStatus(msg, 5000, { tone: "error" });
     }).then(keep);
 
-    void listen<{ path?: string }>("vault-imported", (event) => {
-      const p = event.payload?.path ? ` from ${event.payload.path}` : "";
-      setStatus(`Vault staged for restore${p}. Restart SnipClip to apply.`, 6000);
-    }).then(keep);
+    // A dialog, not a toast: it says where the previous or damaged library is kept.
+    void takeStartupNotice()
+      .then((n) =>
+        n ? message(n.message, { title: "SnipClip", kind: n.kind === "restored" ? "info" : "warning" }) : null
+      )
+      .catch(console.error);
 
     void listen<{ locked?: boolean }>("vault-lock-changed", (event) => {
       const locked = Boolean(event.payload?.locked);

@@ -354,12 +354,40 @@ export function getCategoryCounts(): Promise<Record<string, number>> {
   });
 }
 
-export async function exportVault(path: string): Promise<void> {
+export type BackupSummary = {
+  items: number;
+  pinned: number;
+  encrypted: boolean;
+  needsPassword: boolean;
+};
+
+export async function exportVault(path: string): Promise<BackupSummary> {
   return invoke("export_vault", { path });
 }
 
-export async function importVault(path: string): Promise<void> {
-  return invoke("import_vault", { path });
+/** Checks a backup and reports what is in it. Nothing changes until `confirmVaultImport`. */
+export async function prepareVaultImport(
+  path: string,
+  password?: string
+): Promise<BackupSummary> {
+  return invoke("prepare_vault_import", { path, password: password || null });
+}
+
+export async function confirmVaultImport(): Promise<void> {
+  return invoke("confirm_vault_import");
+}
+
+export async function cancelVaultImport(): Promise<void> {
+  return invoke("cancel_vault_import");
+}
+
+export type StartupNotice = {
+  kind: "restored" | "restore-failed" | "recovered";
+  message: string;
+};
+
+export async function takeStartupNotice(): Promise<StartupNotice | null> {
+  return invoke("take_startup_notice");
 }
 
 export async function setVaultPassword(password: string): Promise<void> {

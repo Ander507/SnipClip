@@ -57,6 +57,7 @@ thiserror = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+tauri-plugin-single-instance = "2"
 
 [target.'cfg(not(windows))'.dependencies]
 sysinfo = "0.32"

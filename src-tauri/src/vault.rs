@@ -15,7 +15,7 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use parking_lot::Mutex;
 use rand::RngCore;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const SALT_LEN: usize = 16;
@@ -88,7 +88,7 @@ pub fn enc_db_path(db_path: &Path) -> PathBuf {
     ))
 }
 
-fn sidecar(db_path: &Path, suffix: &str) -> PathBuf {
+pub fn sidecar(db_path: &Path, suffix: &str) -> PathBuf {
     db_path.with_file_name(format!(
         "{}{}",
         db_path
@@ -154,10 +154,17 @@ fn decrypt_in_place(
     }
     let mut salt = [0u8; SALT_LEN];
     salt.copy_from_slice(&enc[..SALT_LEN]);
+    let range = decrypt_with_key(&derive_key(password, &salt), enc)?;
+    Ok((range, salt))
+}
+
+fn decrypt_with_key(key: &[u8; 32], enc: &mut [u8]) -> Result<std::ops::Range<usize>, String> {
+    if enc.len() < HEADER_LEN + TAG_LEN {
+        return Err("vault is corrupt (truncated)".into());
+    }
     let mut nonce = [0u8; NONCE_LEN];
     nonce.copy_from_slice(&enc[SALT_LEN..HEADER_LEN]);
-    let key = derive_key(password, &salt);
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
     let tag_start = enc.len() - TAG_LEN;
     let (body, tag) = enc.split_at_mut(tag_start);
     let tag = Tag::clone_from_slice(tag);
@@ -169,7 +176,7 @@ fn decrypt_in_place(
             &tag,
         )
         .map_err(|_| "incorrect password or corrupt vault".to_string())?;
-    Ok((HEADER_LEN..tag_start, salt))
+    Ok(HEADER_LEN..tag_start)
 }
 
 /// Encrypt `snipclip.db` into `snipclip.db.enc`.
@@ -220,11 +227,19 @@ pub fn encrypt_vault_with_session(db_path: &Path, wipe_plain: bool) -> Result<()
 }
 
 /// Write via a temp file + rename so a crash mid-write never corrupts the only copy.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    // Flushed before the rename: callers delete the original next.
+    let written = fs::File::create(&tmp).and_then(|mut f| {
+        f.write_all(bytes)?;
+        f.sync_all()
+    });
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         e.to_string()
@@ -252,6 +267,34 @@ pub fn decrypt_vault(enc_path: &Path, password: &str) -> Result<PathBuf, String>
     let _ = fs::remove_file(enc_path);
     remember_session(password, &salt);
     Ok(db_path)
+}
+
+/// Key material for writing an encrypted backup.
+#[derive(Clone, Copy)]
+pub struct VaultKey {
+    pub key: [u8; 32],
+    pub salt: [u8; SALT_LEN],
+}
+
+/// Decrypt `enc_path` into `dest`, leaving the source and the session key untouched.
+pub fn decrypt_to(enc_path: &Path, password: &str, dest: &Path) -> Result<(), String> {
+    let mut enc = fs::read(enc_path).map_err(|e| e.to_string())?;
+    let (range, _) = decrypt_in_place(password, &mut enc)?;
+    write_atomic(dest, &enc[range])
+}
+
+/// Encrypt `src` into `dest`, then read it back and compare before reporting success.
+pub fn encrypt_file(src: &Path, key: &VaultKey, dest: &Path) -> Result<(), String> {
+    let mut buf = read_with_header(src)?;
+    encrypt_in_place(&key.key, &key.salt, &mut buf)?;
+    write_atomic(dest, &buf)?;
+    drop(buf);
+    let mut written = fs::read(dest).map_err(|e| e.to_string())?;
+    let range = decrypt_with_key(&key.key, &mut written)?;
+    if written[range] != fs::read(src).map_err(|e| e.to_string())?[..] {
+        return Err("the encrypted copy does not match the original".into());
+    }
+    Ok(())
 }
 
 /// True when only the encrypted vault exists (plain DB wiped).

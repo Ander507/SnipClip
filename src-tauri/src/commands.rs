@@ -1,11 +1,12 @@
 use crate::apps;
+use crate::backup::{self, BackupSummary, StartupNotice};
 use crate::clipboard;
 use crate::db::{AppSettings, ClipboardItem, Database, ItemMeta};
 use crate::hotkeys::{self, HotkeyState};
 use crate::screenshot_popup::{self, ScreenshotPopupPayload};
 use crate::snip::{self, CaptureResult};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -1071,46 +1072,58 @@ pub fn category_counts(db: State<'_, Arc<Database>>) -> Result<Vec<(String, i64)
     db.category_counts()
 }
 
-/// Copy the SQLite vault (db + wal + shm, or db.enc if locked) to a user-chosen path for backup.
+fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().app_data_dir().map_err(|e| e.to_string())
+}
+
+/// Run file work off the UI thread: a library with images can be hundreds of megabytes.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Back up the library to one user-chosen file, encrypted if a vault password is set.
 #[tauri::command]
-pub fn export_vault(app: AppHandle, db: State<'_, Arc<Database>>, path: String) -> Result<(), String> {
-    use std::fs;
-    let app_data = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())?;
-    let enc_path = app_data.join("snipclip.db.enc");
-    let locked = enc_path.exists();
-    let _stem = if locked { enc_path } else { app_data.join("snipclip.db") };
-    for suffix in ["", "-wal", "-shm"] {
-        let src = format!("snipclip.db{}{}", if locked { ".enc" } else { "" }, suffix);
-        let src_path = app_data.join(&src);
-        if src_path.exists() {
-            let dest = Path::new(&path).join(format!("snipclip.db{}{}", if locked { ".enc" } else { "" }, suffix));
-            fs::copy(&src_path, &dest)
-                .map_err(|e| format!("failed to copy {src}: {e}"))?;
-        }
+pub async fn export_vault(app: AppHandle, path: String) -> Result<BackupSummary, String> {
+    let app_data = app_data_dir(&app)?;
+    if crate::vault::is_vault_locked(&app_data) {
+        return Err("Unlock your library before backing it up.".into());
     }
-    let _ = db; // silence unused state warning
+    blocking(move || backup::export_with_own_password(&app_data, Path::new(&path))).await
+}
+
+/// Check a backup and report what is in it. Nothing changes until `confirm_vault_import`.
+#[tauri::command]
+pub async fn prepare_vault_import(
+    app: AppHandle,
+    path: String,
+    password: Option<String>,
+) -> Result<BackupSummary, String> {
+    let app_data = app_data_dir(&app)?;
+    blocking(move || backup::prepare_import(&app_data, Path::new(&path), password.as_deref())).await
+}
+
+/// Apply the prepared backup on the next start.
+#[tauri::command]
+pub fn confirm_vault_import(app: AppHandle) -> Result<(), String> {
+    backup::confirm_import(&app_data_dir(&app)?)
+}
+
+#[tauri::command]
+pub fn cancel_vault_import(app: AppHandle) -> Result<(), String> {
+    backup::cancel_import(&app_data_dir(&app)?);
     Ok(())
 }
 
-/// Stage a chosen SQLite vault file (plain or .db.enc) for restore. Applied on next restart.
+/// What startup did to the library (restored, recovered), once.
 #[tauri::command]
-pub fn import_vault(app: AppHandle, path: String) -> Result<(), String> {
-    use std::fs;
-    let app_data = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())?;
-    let dest = app_data.join("snipclip.db.import");
-    fs::copy(&path, &dest)
-        .map_err(|e| format!("failed to stage vault import: {e}"))?;
-    let _ = app.emit(
-        "vault-imported",
-        &serde_json::json!({ "path": dest.to_string_lossy() }),
-    );
-    Ok(())
+pub fn take_startup_notice(
+    notice: State<'_, parking_lot::Mutex<Option<StartupNotice>>>,
+) -> Option<StartupNotice> {
+    notice.lock().take()
 }
 
 /// OCR text from a vault image and copy it to the system clipboard.

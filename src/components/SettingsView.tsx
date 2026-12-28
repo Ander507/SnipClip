@@ -54,8 +54,6 @@ import {
   getSettings,
   updateSettings,
   getRunningApps,
-  exportVault,
-  importVault,
   setVaultPassword as setVaultPasswordCmd,
   openUrl,
   replayStatus,
@@ -72,9 +70,9 @@ import {
   type ThemeBackdrop,
   type ThemePreference,
 } from "../lib/theme";
+import { BackupSettings } from "./BackupSettings";
 import { ThemeEditor } from "./ThemeEditor";
 import { SelectDropdown } from "./SelectDropdown";
-import { save, open } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
 import { checkForAppUpdate, formatUpdateError, installAppUpdate } from "../lib/updates";
 import type { Update } from "@tauri-apps/plugin-updater";
@@ -837,36 +835,6 @@ export function SettingsView({
       onSaved(normalized);
     } catch (err) {
       setDraft(previous);
-      setError(String(err));
-    }
-  }
-
-  async function handleExportVault() {
-    try {
-      const path = await save({
-        defaultPath: `snipclip-vault-${new Date().toISOString().slice(0, 10)}.db`,
-        filters: [{ name: "SQLite vault", extensions: ["db"] }],
-      });
-      if (!path || typeof path !== "string") return;
-      await exportVault(path);
-      setSavedFlash(true);
-      setTimeout(() => setSavedFlash(false), 1400);
-    } catch (err) {
-      setError(String(err));
-    }
-  }
-
-  async function handleImportVault() {
-    try {
-      const path = await open({
-        multiple: false,
-        filters: [{ name: "SQLite vault", extensions: ["db"] }],
-      });
-      if (!path || typeof path !== "string") return;
-      await importVault(path);
-      setSavedFlash(true);
-      setTimeout(() => setSavedFlash(false), 1400);
-    } catch (err) {
       setError(String(err));
     }
   }
@@ -2124,30 +2092,7 @@ export function SettingsView({
         </SettingsSection>
 
         <SettingsSection id="backup" query={search}>
-          <div>
-            <h3 className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
-              <Download size={11} /> Vault backup
-            </h3>
-            <p className="mt-1 text-[12px] text-fg-muted">
-              Back up the local SQLite vault to a file, or restore one. Restore applies on next launch.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2 rounded-lg border border-line bg-raised px-4 py-3">
-            <button
-              type="button"
-              onClick={() => void handleExportVault()}
-              className="inline-flex items-center gap-1.5 rounded-md border border-line bg-hover px-3 py-2 text-[12px] font-medium text-fg-secondary transition hover:bg-muted"
-            >
-              <Download size={12} /> Export vault…
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleImportVault()}
-              className="inline-flex items-center gap-1.5 rounded-md border border-line bg-hover px-3 py-2 text-[12px] font-medium text-fg-secondary transition hover:bg-muted"
-            >
-              <RotateCcw size={12} /> Import vault…
-            </button>
-          </div>
+          <BackupSettings />
         </SettingsSection>
 
         <SettingsSection id="password" query={search}>

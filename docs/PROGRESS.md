@@ -9,10 +9,19 @@
 - [x] Code audits: `docs/v2/audit/` (backend, capture, frontend)
 - [x] `docs/v2/AUDIT.md`, `docs/v2/FEATURE_MATRIX.md`
 - [x] Baseline for startup, idle, popup and search: `docs/v2/BENCHMARKS.md` (provisional, PC was busy)
-- [ ] Reproduce V1-V3 and R1-R3 in the running app
-- [ ] Run `cargo test --lib` and `node scripts/detect-fixtures.mjs`
+- [ ] Reproduce V1 and R1-R3 in the running app
+- [x] Run `cargo test --lib` (81 passed before the V2 changes) and `node scripts/detect-fixtures.mjs`
 - [ ] Replay benchmark, game FPS impact, competitor comparison
 - [ ] Phase 2: architecture. Follow "Recommended order" in AUDIT.md
+
+**Fixes, in the AUDIT.md order:**
+
+- [x] 1. Safe data: backup, restore, startup recovery, schema version, single instance (V2, V3, B4, P1, B20). `src-tauri/src/backup.rs`, `src/components/BackupSettings.tsx`. 102 Rust tests pass.
+- [ ] 2. Vault: V1, U5, U6, B23. The password still does not lock the library.
+- [ ] 3. Recordings: R1, R2, R3, P9, P10, S5
+- [ ] 4. Clipboard capture: S1, P2, P3
+
+Known limits of step 1: folders under `backups` are never deleted automatically, and restoring an encrypted backup through the UI is covered by backend tests only.
 
 Rules learned:
 

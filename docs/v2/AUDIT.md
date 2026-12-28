@@ -26,7 +26,7 @@ Six findings are Critical, and all six should be fixed before any new V2 feature
 | **Traced** | Followed through the source, not run |
 | **Suspected** | Needs a runtime test |
 
-**No Critical finding has been reproduced in the running app yet.** The existing Rust tests have not been run on this checkout, and replay has not been benchmarked. See [What is still open](#what-is-still-open).
+**No Critical finding has been reproduced in the running app yet.** The 81 existing Rust tests pass on this commit. Replay has not been benchmarked. See [What is still open](#what-is-still-open).
 
 IDs such as B1, C1 and F1 point to the full reports, which hold the evidence and the smaller findings: [backend](audit/backend.md) (42), [capture](audit/capture.md) (50), [frontend](audit/frontend.md) (39). Some problems appear in more than one report. Rust paths are relative to `src-tauri/src/`.
 
@@ -53,6 +53,9 @@ IDs such as B1, C1 and F1 point to the full reports, which hold the evidence and
 - the password is typed only once, so a typo would lock the user out (F5)
 
 ### V2. Vault export always fails
+
+**Fixed on `v2` (2026-12-28).** Covered by tests in `src-tauri/src/backup.rs` and checked in the running app.
+
 **Traced** · B2, B5, F1 · `commands.rs:1076-1096`, `src/components/SettingsView.tsx:844-857`
 
 The save dialog returns a file path, but the backend treats it as a folder and the copy fails. The error appears at the bottom of the settings page, where it is easy to miss. If only the path were fixed, the backup could still be out of date or inconsistent, because files are copied while in use.
@@ -62,6 +65,9 @@ The save dialog returns a file path, but the backend treats it as a folder and t
 **Fix:** write one snapshot with SQLite's `VACUUM INTO`, check it, encrypt it if a password is set, and show the result next to the button.
 
 ### V3. Vault import can destroy the library
+
+**Fixed on `v2` (2026-12-28).** Covered by tests in `src-tauri/src/backup.rs` and checked in the running app.
+
 **Reproduced in part** · B3, B4, F2 · `lib.rs:156-190`, `commands.rs:1100-1114`
 
 - The chosen file replaces the library at the next start, with no confirmation and no backup.
@@ -117,7 +123,7 @@ If audio capture, screen capture or the final merge fails, the app deletes every
 
 | ID | Finding | Status | Fix |
 |---|---|---|---|
-| P1 (B12, C16) | Nothing stops two copies running at once. They share one database and one replay folder | Traced | Single-instance guard and a lock file |
+| P1 (B12, C16) | **Fixed on `v2`.** Nothing stops two copies running at once. They share one database and one replay folder | Traced | Single-instance guard and a lock file |
 | P2 (B8) | The clipboard is checked every 1.5 s in the tray, so the first of two quick copies is lost. `clipboard.rs:73-79` | Traced | Use Windows clipboard notifications |
 | P3 (B9) | If another app holds the clipboard, the copy is dropped silently. The retry never runs | Traced; timing suspected | Retry with backoff |
 | P4 | Instant replay cannot be turned on when `Alt+F10` is taken, and saving the change fails. The NVIDIA App is the likely owner; that was not confirmed | **Observed** | Different default; register each hotkey separately |
@@ -149,7 +155,7 @@ The full list is in the linked reports. These matter most for the V2 design:
 
 - **History stops at 1,000 items** and images are stored as text inside the main table (B16).
 - **Deleted clips can be recovered** from the database file (B19), and a deleted item returns if the app quits within 5 seconds (F10).
-- **No database version number and no backup before migrations** (B20).
+- **No database version number and no backup before migrations** (B20). Fixed on `v2`.
 - **Screenshots and recordings are stored twice** (B13), and repeating an identical screenshot fails (B14).
 - **Slow work runs on the interface thread** (B22, C21, C47).
 - **No content security policy, and every window has every permission** (B15, F23). No way to exploit this was found.
@@ -203,8 +209,7 @@ Steps 1 to 4 fix problems that current users have today. Consider releasing them
 
 ## What is still open
 
-- Reproduce V1–V3 and R1–R3 in the running app, on a test profile.
-- Run the existing Rust and detection tests.
+- Reproduce V1 and R1–R3 in the running app, on a test profile.
 - Benchmark replay, and measure the effect on game FPS, on a quiet PC.
 - Compare with Medal, the NVIDIA App and OBS under the same conditions.
 - Test mixed-DPI screens, HDR, sleep and wake, and elevated windows.

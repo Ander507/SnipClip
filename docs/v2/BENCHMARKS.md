@@ -44,7 +44,6 @@ The 60 MB idle target cannot be met while any webview stays loaded: they use 761
 - Game FPS impact, frame times and 1% lows. This needs a game and a frame-timing tool.
 - Audio sync, dropped frames, long-running stability.
 - Medal, the NVIDIA App and OBS under the same conditions.
-- The existing Rust test suite on this checkout.
 
 ## Running it again
 
