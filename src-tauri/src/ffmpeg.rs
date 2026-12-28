@@ -349,6 +349,20 @@ mod tests {
             assert_eq!(fs::read_to_string(own_dir(&tools, "9").join(EXE)).unwrap(), "the program");
         }
 
+        /// Downloads 119 MB, so only on request: set SNIPCLIP_TOOLS to an empty folder and run
+        /// `cargo test --lib real_download -- --ignored`. For after changing `package()`.
+        #[test]
+        #[ignore]
+        fn the_real_download_works() {
+            let tools = PathBuf::from(std::env::var("SNIPCLIP_TOOLS").expect("SNIPCLIP_TOOLS"));
+            set_tools_dir(tools.clone());
+            install().unwrap();
+            let s = status();
+            assert!(s.own && s.received.is_none());
+            assert_eq!(files(&tools), [format!("ffmpeg-{}", s.version)]);
+            assert_eq!(find(), Some(own_dir(&tools, s.version).join(EXE)));
+        }
+
         #[test]
         fn anything_else_is_refused_and_leaves_nothing_behind() {
             let dir = Dir::new("bad");

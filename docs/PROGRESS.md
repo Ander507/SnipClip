@@ -61,10 +61,10 @@
 - [x] 10. Downloads: S6. `src-tauri/src/ffmpeg.rs`, `src/components/VideoTools.tsx`
   - Nothing is downloaded at startup. The first recording without ffmpeg opens a question with size and source; Settings has the same button
   - Fixed version 9.1 from GitHub, SHA-256 checked before anything is unpacked. To update it, see `package()` in `ffmpeg.rs`
-  - Order: SnipClip's own copy (`%LOCALAPPDATA%\\<app id>\\tools`), the one version 1 put next to the program, then PATH (absolute folders only). The last two are used unchecked, as before
+  - Order: SnipClip's own copy (`%LOCALAPPDATA%\<app id>\tools`), the one version 1 put next to the program, then PATH (absolute folders only). The last two are used unchecked, as before
   - The text recognition models are no longer downloaded: unasked, unchecked, and their address answers 403. Windows' own text recognition stays; models already on disk are loaded only when needed
   - `ffmpeg-sidecar` is gone
-  - Checked: 165 Rust tests (local web server), 47 interface checks. Not checked: the real 119 MB download, ffmpeg 9.1 itself, the question in the running app
+  - Checked: 165 Rust tests (local web server), 47 interface checks. The real download (8 s, checksum matched, own copy used) with `the_real_download_works`, an ignored test to repeat after changing the version. All 165 tests also pass with ffmpeg 9.1, and NVENC encodes with it. Not checked: the question in the running app, screen capture with 9.1
 
 Known limits of step 1: folders under `backups` are never deleted automatically, and restoring an encrypted backup through the UI is covered by backend tests only.
 
