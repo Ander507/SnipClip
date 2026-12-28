@@ -56,7 +56,7 @@
   - After sleep or a clock change a new ffmpeg run starts, and the sound no longer fills the gap with hours of silence. Footage older than the buffer length is dropped
   - Footage from before a restart is kept and joined, and a clip can be saved while capture restarts. If the picture size or encoder changed, the clip is encoded again to match, which takes longer
   - On the slow capture method (GDI) it looks for the fast one after 30 s, then less often, at most every 10 min. There is no instant check on unlock
-  - Checked with the real supervisor and ffmpeg on a made-up picture. Not checked: real sleep, a real display change, locking the PC, real GDI capture
+  - Checked with the real supervisor and ffmpeg on a made-up picture. Also checked in the real app (test profile, sound off): 2560x1440 to 1920x1080 and back while buffering. Capture was back in 2 to 3 s each time, a save during the change worked (0.9 s), and the save afterwards joined all three parts into one even 2560x1440 clip (28 s of video, 8.8 s to save). Not checked: real sleep, locking the PC, real GDI capture, sound across a real restart
   - The audit's "every frame becomes its own segment" does not happen in the mode replay uses: ffmpeg repeats the last frame instead
 
 Known limits of step 1: folders under `backups` are never deleted automatically, and restoring an encrypted backup through the UI is covered by backend tests only.
