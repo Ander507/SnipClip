@@ -49,6 +49,7 @@ FAKE = r"""
       content: it.contentTruncated ? it.content + "THE END" : it.content }; },
     app_status: () => ({ replay: { enabled: true, running: true, bufferedSecs: 60, targetSecs: 60, error: null, encoder: "NVENC" },
       recording: { state: "idle", elapsedMs: 0, format: null }, clipboard: { paused: false } }),
+    window_ready: () => options.missed ?? null,
     vault_status: () => ({ locked: false, enabled: false }),
     paste_target_info: () => ({ name: "Notepad", title: "Untitled" }),
     paste_item: () => ({ pasted: true, fallbackCopy: false }),
@@ -112,10 +113,10 @@ with sync_playwright() as p:
     except Exception:
         browser = p.chromium.launch(channel="msedge")
 
-    def open_page(query="", settings=None, mixed=False, **options):
+    def open_page(query="", settings=None, mixed=False, missed=None, **options):
         page = browser.new_page(viewport={"width": 1000, "height": 700}, **options)
         page.on("pageerror", lambda e: print("      page error:", str(e)[:200]))
-        page.add_init_script(f"window.fakeOptions = {json.dumps({'settings': settings or {}, 'mixed': mixed})}")
+        page.add_init_script(f"window.fakeOptions = {json.dumps({'settings': settings or {}, 'mixed': mixed, 'missed': missed})}")
         page.add_init_script(FAKE)
         page.goto(URL + query)
         page.wait_for_timeout(700)
@@ -388,6 +389,19 @@ with sync_playwright() as p:
     page.evaluate("""fake.emit("screenshot-failed", { message: "It needs xdg-desktop-portal" })""")
     page.wait_for_timeout(200)
     check("library: a failed screenshot is reported", page.get_by_text("It needs xdg-desktop-portal").count() > 0)
+    page.close()
+
+    # These windows are made when needed, so their first message is sent before they listen
+    shot = {"vaultId": 7, "width": 640, "height": 360, "thumbnailDataUrl": "data:image/gif;base64,R0lGODlhAQABAAAAACw="}
+    page = open_page("?view=popup", missed=shot)
+    check("screenshot preview: a new window shows the screenshot", page.locator("img").count() == 1)
+    page.close()
+    page = open_page("?view=replay-toast", missed={"id": 1, "state": "saving", "title": "Saving clip", "detail": ""})
+    check("replay notice: a new window shows the message", page.get_by_text("Saving clip").count() == 1)
+    page.evaluate("""fake.emit("replay-toast", { id: 2, state: "saved", title: "Clip saved", detail: "" })""")
+    page.wait_for_timeout(100)
+    check("replay notice: the next message replaces it", page.get_by_text("Clip saved").count() == 1
+          and page.get_by_text("Saving clip").count() == 0)
     page.close()
     browser.close()
 

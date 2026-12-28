@@ -1578,6 +1578,7 @@ pub async fn process_video_clip(
     mute_audio: bool,
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _exporting = crate::windows_on_demand::Exporting::start();
         crate::video_edit::process_video_clip(
             &input_path,
             &output_format,
@@ -1680,7 +1681,7 @@ pub async fn discard_recording(
     .await
 }
 
-#[tauri::command]
+#[tauri::command(async)] // makes the window, which the main thread can't
 pub fn open_video_editor(
     app: AppHandle,
     file_path: String,

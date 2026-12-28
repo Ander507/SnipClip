@@ -2,9 +2,7 @@ use crate::db::Database;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{
-    AppHandle, Emitter, Manager, Position, Size, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-};
+use tauri::{AppHandle, Manager, Position, Size, WebviewWindow};
 use tauri::{PhysicalPosition, PhysicalSize};
 use xcap::Monitor;
 
@@ -73,31 +71,6 @@ fn primary_monitor_bottom_right(
     Ok((x, y))
 }
 
-fn ensure_popup_window(app: &AppHandle) -> Result<WebviewWindow, String> {
-    if let Some(win) = app.get_webview_window("screenshot_popup") {
-        return Ok(win);
-    }
-
-    // stripping OS window decorations and forcing transparency in tauri so it looks like a clean floating overlay
-    WebviewWindowBuilder::new(
-        app,
-        "screenshot_popup",
-        WebviewUrl::App("index.html?view=popup".into()),
-    )
-    .title("SnipClip")
-    .decorations(false)
-    .transparent(true)
-    .skip_taskbar(true)
-    .always_on_top(true)
-    .shadow(false)
-    .resizable(false)
-    .visible(false)
-    .focused(false)
-    .inner_size(POPUP_WIDTH as f64, POPUP_HEIGHT as f64)
-    .build()
-    .map_err(|e| e.to_string())
-}
-
 pub fn park_snipper_window(snipper: &WebviewWindow) {
     let _ = snipper.hide();
     let _ = snipper.set_always_on_top(false);
@@ -128,7 +101,21 @@ pub fn show_screenshot_popup(
     app: &AppHandle,
     payload: ScreenshotPopupPayload,
 ) -> Result<(), String> {
-    let popup = ensure_popup_window(app)?;
+    // Callers may be on the main thread, where a window can't be made
+    let app = app.clone();
+    std::thread::Builder::new()
+        .name("screenshot-popup".into())
+        .spawn(move || {
+            if let Err(e) = show_now(&app, payload) {
+                eprintln!("screenshot popup failed: {e}");
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+fn show_now(app: &AppHandle, payload: ScreenshotPopupPayload) -> Result<(), String> {
+    let popup = crate::windows_on_demand::get(app, "screenshot_popup")?;
 
     let (x, y) = primary_monitor_bottom_right(POPUP_WIDTH, POPUP_HEIGHT, 20)?;
     let _ = popup.set_decorations(false);
@@ -138,7 +125,7 @@ pub fn show_screenshot_popup(
     let _ = popup.set_size(Size::Physical(PhysicalSize::new(POPUP_WIDTH, POPUP_HEIGHT)));
     // It appears by itself, so it must not take the keyboard from what the user is doing
     crate::replay_toast::show_without_activating(&popup);
-    let _ = popup.emit("screenshot-popup-show", payload);
+    crate::windows_on_demand::send(&popup, "screenshot-popup-show", payload);
     Ok(())
 }
 

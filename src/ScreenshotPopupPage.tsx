@@ -4,7 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { emitTo } from "@tauri-apps/api/event";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Pencil, X } from "lucide-react";
-import { closeScreenshotPopup } from "./lib/api";
+import { closeScreenshotPopup, windowReady } from "./lib/api";
 import { useThemeSync } from "./lib/themeSync";
 
 export interface ScreenshotPopupData {
@@ -40,10 +40,10 @@ export function ScreenshotPopupPage() {
     let unlisten: (() => void) | undefined;
     let disposed = false;
 
-    void listen<ScreenshotPopupData>("screenshot-popup-show", (event) => {
+    function show(next: ScreenshotPopupData) {
       busyRef.current = false;
       setBusy(false);
-      setPayload(event.payload);
+      setPayload(next);
       setVisible(false);
       requestAnimationFrame(() => setVisible(true));
 
@@ -51,10 +51,15 @@ export function ScreenshotPopupPage() {
       dismissTimer = window.setTimeout(() => {
         void dismiss();
       }, AUTO_DISMISS_MS);
-    }).then((u) => {
-      if (disposed) u();
-      else unlisten = u;
-    });
+    }
+
+    void listen<ScreenshotPopupData>("screenshot-popup-show", (event) => show(event.payload))
+      .then((u) => {
+        if (disposed) return u();
+        unlisten = u;
+        return windowReady<ScreenshotPopupData>().then((missed) => missed && show(missed));
+      })
+      .catch(console.error);
 
     return () => {
       disposed = true;

@@ -33,6 +33,7 @@ mod translate;
 mod vault;
 mod video_edit;
 mod video_editor_window;
+mod windows_on_demand;
 
 use db::Database;
 use hotkeys::HotkeyState;
@@ -147,6 +148,7 @@ pub fn run() {
             commands::close_screenshot_popup,
             commands::start_region_recording,
             commands::ffmpeg_status,
+            windows_on_demand::window_ready,
             commands::install_ffmpeg,
             commands::cancel_ffmpeg_download,
             commands::stop_region_recording,
@@ -208,6 +210,11 @@ pub fn run() {
             app.manage(parking_lot::Mutex::new(notice));
             app.manage(database.clone());
 
+            // Autostart / --minimized: sit in tray only (hotkeys still work). A locked library saves
+            // nothing, so ask for the password instead of hiding.
+            let start_hidden = !at_rest_locked
+                && std::env::args().any(|a| a == "--minimized" || a == "--autostart");
+
             // The vault window is built here instead of from config: it then only exists once the
             // DB is managed (its first IPC can't race setup), and transparency — needed for
             // Mica / Acrylic — stays Windows-only. WebKitGTK can draw a blank transparent window.
@@ -220,6 +227,7 @@ pub fn run() {
                 .cloned()
             {
                 main_config.transparent = cfg!(windows);
+                main_config.visible = !start_hidden;
                 tauri::WebviewWindowBuilder::from_config(app.handle(), &main_config)?.build()?;
             }
 
@@ -265,6 +273,7 @@ pub fn run() {
                 }
             }
 
+            windows_on_demand::start_keeper(app.handle().clone());
             clipboard::start_monitor(app.handle().clone());
             paste::start_foreground_tracker(app.handle().clone());
 
@@ -274,20 +283,7 @@ pub fn run() {
                 let _ = snipper.set_always_on_top(true);
             }
 
-            if let Some(popup) = app.get_webview_window("screenshot_popup") {
-                let _ = popup.hide();
-            }
-            if let Some(editor) = app.get_webview_window("video_editor") {
-                let _ = editor.hide();
-            }
-            // Autostart / --minimized: sit in tray only (hotkeys still work)
-            let start_minimized =
-                std::env::args().any(|a| a == "--minimized" || a == "--autostart");
-            // A locked library saves nothing, so ask for the password instead of hiding.
-            if start_minimized && !at_rest_locked {
-                if let Some(main) = app.get_webview_window("main") {
-                    let _ = main.hide();
-                }
+            if start_hidden {
                 clipboard::set_main_ui_visible(false);
             }
 

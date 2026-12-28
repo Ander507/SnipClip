@@ -1,7 +1,7 @@
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
-use tauri::{AppHandle, Emitter, Manager, Position, Size, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, Position, Size};
 use tauri::{PhysicalPosition, PhysicalSize};
 
 /// Logical (CSS) pixels; multiplied by the monitor's scale factor when the bar is shown.
@@ -76,11 +76,6 @@ fn pending_show() -> &'static Mutex<Option<RecorderBarShowPayload>> {
     PENDING_SHOW.get_or_init(|| Mutex::new(None))
 }
 
-fn recorder_window(app: &AppHandle) -> Result<WebviewWindow, String> {
-    app.get_webview_window("recorder_bar")
-        .ok_or_else(|| "recorder_bar window missing".to_string())
-}
-
 /// Last show payload for the recorder webview if it mounted after the event fired.
 pub fn take_pending_show() -> Option<RecorderBarShowPayload> {
     pending_show().lock().take()
@@ -98,7 +93,7 @@ pub fn show_recorder_bar(
     // hiding the tauri overlay and sleeping 150ms so windows DWM clears it from the gpu buffer before we capture
     std::thread::sleep(std::time::Duration::from_millis(150));
 
-    let bar = recorder_window(app)?;
+    let bar = crate::windows_on_demand::get(app, "recorder_bar")?;
 
     // The monitor the selection is on decides the bar's scale and the area it must stay in.
     let region_rect = Rect {

@@ -660,6 +660,11 @@ export function saveReplayClip(seconds?: number): Promise<ClipboardItem> {
   return invoke("save_replay_clip", { seconds: seconds ?? null });
 }
 
+/** For windows made when needed: call once listening, returns the message sent before that. */
+export function windowReady<T>(): Promise<T | null> {
+  return invoke("window_ready");
+}
+
 export interface FfmpegStatus {
   path: string | null;
   /** SnipClip downloaded it itself. */

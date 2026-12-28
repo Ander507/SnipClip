@@ -46,6 +46,7 @@
       },
       {
         "label": "screenshot_popup",
+        "create": false,
         "title": "SnipClip Screenshot",
         "url": "index.html?view=popup",
         "width": 220,
@@ -62,6 +63,7 @@
       },
       {
         "label": "recorder_bar",
+        "create": false,
         "title": "SnipClip Recorder",
         "url": "index.html?view=recorder",
         "width": 380,
@@ -95,6 +97,7 @@
       },
       {
         "label": "video_editor",
+        "create": false,
         "title": "SnipClip Video Editor",
         "url": "index.html?view=video-editor",
         "width": 980,
@@ -112,6 +115,7 @@
       },
       {
         "label": "replay_toast",
+        "create": false,
         "title": "SnipClip Replay",
         "url": "index.html?view=replay-toast",
         "width": 300,

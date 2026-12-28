@@ -35,7 +35,7 @@ pub struct ToastPayload {
 
 /// Show (or update) the toast. `saving` stays up until replaced; the others auto-hide.
 pub fn show(app: &AppHandle, state: &'static str, title: impl Into<String>, detail: impl Into<String>) {
-    let Some(win) = app.get_webview_window(LABEL) else {
+    let Ok(win) = crate::windows_on_demand::get(app, LABEL) else {
         return;
     };
     let toast_guard = TOAST_LOCK.lock();
@@ -55,7 +55,8 @@ pub fn show(app: &AppHandle, state: &'static str, title: impl Into<String>, deta
     }
     let _ = win.set_content_protected(true);
     let _ = win.set_ignore_cursor_events(true);
-    let _ = win.emit(
+    crate::windows_on_demand::send(
+        &win,
         "replay-toast",
         ToastPayload {
             id,

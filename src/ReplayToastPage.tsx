@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { AlertCircle, Check, Loader2 } from "lucide-react";
+import { windowReady } from "./lib/api";
 import { useThemeSync } from "./lib/themeSync";
 
 interface ToastPayload {
@@ -24,10 +25,17 @@ export function ReplayToastPage() {
     const unsubs: Array<() => void> = [];
     const keep = (u: () => void) => (disposed ? u() : void unsubs.push(u));
 
-    void listen<ToastPayload>("replay-toast", (event) => {
-      setToast(event.payload);
+    const show = (next: ToastPayload) => {
+      setToast(next);
       requestAnimationFrame(() => setVisible(true));
-    }).then(keep);
+    };
+
+    void listen<ToastPayload>("replay-toast", (event) => show(event.payload))
+      .then((u) => {
+        keep(u);
+        if (!disposed) return windowReady<ToastPayload>().then((missed) => missed && show(missed));
+      })
+      .catch(console.error);
     void listen<number>("replay-toast-hide", (event) => {
       setToast((cur) => {
         if (cur && cur.id === event.payload) setVisible(false);

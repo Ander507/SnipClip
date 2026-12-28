@@ -1,8 +1,6 @@
 use parking_lot::Mutex;
 use std::sync::OnceLock;
-use tauri::{
-    AppHandle, Emitter, Manager, Position, Size, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-};
+use tauri::{AppHandle, Emitter, Manager, Position, Size};
 use tauri::{PhysicalPosition, PhysicalSize};
 
 use crate::video_edit::VideoEditorPayload;
@@ -20,28 +18,6 @@ pub fn take_pending_editor() -> Option<VideoEditorPayload> {
     pending_editor().lock().take()
 }
 
-fn ensure_editor_window(app: &AppHandle) -> Result<WebviewWindow, String> {
-    if let Some(win) = app.get_webview_window("video_editor") {
-        return Ok(win);
-    }
-
-    WebviewWindowBuilder::new(
-        app,
-        "video_editor",
-        WebviewUrl::App("index.html?view=video-editor".into()),
-    )
-    .title("SnipClip Video Editor")
-    .decorations(false)
-    .transparent(false)
-    .shadow(true)
-    .resizable(true)
-    .visible(false)
-    .focused(true)
-    .inner_size(EDITOR_WIDTH as f64, EDITOR_HEIGHT as f64)
-    .build()
-    .map_err(|e| e.to_string())
-}
-
 fn center_on_primary(app: &AppHandle, width: u32, height: u32) -> (i32, i32) {
     if let Ok(Some(monitor)) = app.primary_monitor() {
         let pos = monitor.position();
@@ -55,7 +31,16 @@ fn center_on_primary(app: &AppHandle, width: u32, height: u32) -> (i32, i32) {
 
 pub fn show_video_editor(app: &AppHandle, payload: VideoEditorPayload) -> Result<(), String> {
     *pending_editor().lock() = Some(payload.clone());
-    let win = ensure_editor_window(app)?;
+    let new = app.get_webview_window("video_editor").is_none();
+    let win = crate::windows_on_demand::get(app, "video_editor")?;
+    if new {
+        if let Some(settings) = app
+            .try_state::<std::sync::Arc<crate::db::Database>>()
+            .and_then(|db| db.get_settings().ok())
+        {
+            crate::themes::sync_window_backgrounds(app, &settings);
+        }
+    }
     let (x, y) = center_on_primary(app, EDITOR_WIDTH, EDITOR_HEIGHT);
     let _ = win.set_size(Size::Physical(PhysicalSize::new(EDITOR_WIDTH, EDITOR_HEIGHT)));
     let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, y)));
