@@ -136,8 +136,8 @@ pub fn show_screenshot_popup(
     let _ = popup.set_always_on_top(true);
     let _ = popup.set_position(Position::Physical(PhysicalPosition::new(x, y)));
     let _ = popup.set_size(Size::Physical(PhysicalSize::new(POPUP_WIDTH, POPUP_HEIGHT)));
-    let _ = popup.show();
-    let _ = popup.set_focus();
+    // It appears by itself, so it must not take the keyboard from what the user is doing
+    crate::replay_toast::show_without_activating(&popup);
     let _ = popup.emit("screenshot-popup-show", payload);
     Ok(())
 }

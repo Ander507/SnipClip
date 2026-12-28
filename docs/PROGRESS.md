@@ -48,7 +48,9 @@
   - A file changed by another program, or an old one that cannot be matched, is kept and the editor says so
   - Blur works on the edited picture, so it cannot bring back what a blackout covered
   - Screenshots and recordings no longer get a second library entry, and taking the same picture twice works
-  - Checked: 41 interface checks, 154 Rust tests. Not checked: the running app (clipboard and Pictures), and the Linux build after this change
+  - Checked: 41 interface checks, 154 Rust tests. In the real app on a test profile with a made-up picture: one library entry per screenshot, the same picture twice works, and after a blackout the library, clipboard, Pictures and all files on disk hold no original. Two pictures that differ only under the blackout give the same result, also with blurs over it
+  - The preview in the corner after a screenshot no longer takes the keyboard. Not checked in the running app. The Linux build is not checked after these changes
+  - Unexplained: in one of 6 test runs, the entry for what was on the clipboard at startup was gone a few seconds later. Not seen again in 5 more runs, and no delete call was found. Watch for it
   - Known limits: Windows own clipboard history (Win+V), files under `backups`, and second entries that version 1 already made can still hold the original
 
 Known limits of step 1: folders under `backups` are never deleted automatically, and restoring an encrypted backup through the UI is covered by backend tests only.

@@ -93,7 +93,7 @@ pub fn show(app: &AppHandle, state: &'static str, title: impl Into<String>, deta
 }
 
 #[cfg(windows)]
-fn show_without_activating(win: &tauri::WebviewWindow) {
+pub(crate) fn show_without_activating(win: &tauri::WebviewWindow) {
     // Tauri's show() activates the window, which would minimise an exclusive-fullscreen
     // game. Mark it no-activate + tool window, then show it with SW_SHOWNOACTIVATE.
     #[link(name = "user32")]
@@ -135,7 +135,7 @@ fn show_without_activating(win: &tauri::WebviewWindow) {
 }
 
 #[cfg(not(windows))]
-fn show_without_activating(win: &tauri::WebviewWindow) {
+pub(crate) fn show_without_activating(win: &tauri::WebviewWindow) {
     let _ = win.show();
 }
 
