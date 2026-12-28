@@ -83,6 +83,7 @@ FAKE = r"""
     invoke: async (cmd, args = {}) => {
       calls.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) });
       if (cmd === "plugin:event|listen") { (listeners[args.event] ??= []).push(args.handler); return args.handler; }
+      if (cmd === "plugin:event|emit_to") { window.fake.emit(args.event, args.payload); return null; }
       if (commands[cmd]) return commands[cmd](args);
       return null;
     },
@@ -402,6 +403,23 @@ with sync_playwright() as p:
     page.wait_for_timeout(100)
     check("replay notice: the next message replaces it", page.get_by_text("Clip saved").count() == 1
           and page.get_by_text("Saving clip").count() == 0)
+    page.close()
+
+    # The library is unloaded when hidden: messages wait for it, and open work keeps it
+    may_unload = "fake.calls.filter((c) => c.cmd === 'library_has_nothing_open').at(-1)?.args.nothing"
+    page = open_page(missed={"event": "ffmpeg-needed", "payload": None})
+    check("library: made again, it acts on what it missed", page.get_by_role("dialog").count() == 1)
+    check("library: stays loaded while a question is open", page.evaluate(may_unload) is False)
+    page.get_by_role("button", name="Not now").click()
+    page.wait_for_timeout(100)
+    check("library: may be unloaded with nothing open", page.evaluate(may_unload) is True)
+    page.evaluate("""fake.emit("open-settings", { section: "replay" })""")
+    page.wait_for_timeout(300)
+    check("library: stays loaded while settings are open", page.evaluate(may_unload) is False)
+    page.close()
+    page = open_page(missed={"event": "open-screenshot-editor", "payload": {"vaultId": 2, "width": 640, "height": 360}}, mixed=True)
+    page.wait_for_timeout(600)
+    check("library: stays loaded while a screenshot is edited", page.evaluate(may_unload) is False)
     page.close()
     browser.close()
 

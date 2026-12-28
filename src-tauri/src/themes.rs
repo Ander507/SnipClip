@@ -414,7 +414,8 @@ pub fn sync_window_backgrounds(app: &AppHandle, settings: &crate::db::AppSetting
         "light" => true,
         // Follow Windows — the main window reports the OS app theme
         "system" => main
-            .as_ref()
+            .clone()
+            .or_else(|| app.webview_windows().into_values().next())
             .and_then(|w| w.theme().ok())
             .is_some_and(|t| t == tauri::Theme::Light),
         _ => false,

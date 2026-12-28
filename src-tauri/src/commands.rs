@@ -5,19 +5,12 @@ use crate::db::{AppSettings, ClipboardItem, Database, ItemMeta};
 use crate::hotkeys::{self, HotkeyState};
 use crate::screenshot_files::SavedOriginal;
 use crate::screenshot_popup::{self, ScreenshotPopupPayload};
+use crate::library_window;
 use crate::snip::{self, CaptureResult};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
-
-fn sync_main_ui_visible(app: &AppHandle) {
-    let visible = app
-        .get_webview_window("main")
-        .map(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
-        .unwrap_or(false);
-    clipboard::set_main_ui_visible(visible);
-}
 
 pub(crate) fn decode_image_data_url(data_url: &str) -> Result<Vec<u8>, String> {
     let b64 = data_url
@@ -692,38 +685,25 @@ fn build_thumb_preview(data_url: &str) -> Result<String, String> {
 
 #[tauri::command]
 pub fn toggle_main_window(app: AppHandle) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("main") {
-        if win.is_visible().unwrap_or(false) {
-            let _ = win.hide();
-        } else {
-            crate::paste::capture_target_now(&app);
-            let _ = win.show();
-            let _ = win.unminimize();
-            let _ = win.set_focus();
-        }
+    if library_window::is_on_screen(&app) {
+        library_window::hide(&app);
+    } else {
+        crate::paste::capture_target_now(&app);
+        library_window::show(&app);
     }
-    sync_main_ui_visible(&app);
     Ok(())
 }
 
 #[tauri::command]
 pub fn show_main_window(app: AppHandle) -> Result<(), String> {
     crate::paste::capture_target_now(&app);
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.show();
-        let _ = win.unminimize();
-        let _ = win.set_focus();
-    }
-    sync_main_ui_visible(&app);
+    library_window::show(&app);
     Ok(())
 }
 
 #[tauri::command]
 pub fn hide_main_window(app: AppHandle) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.hide();
-    }
-    sync_main_ui_visible(&app);
+    library_window::hide(&app);
     Ok(())
 }
 
@@ -760,7 +740,7 @@ fn asked_for_ffmpeg(app: &AppHandle) -> bool {
         return false;
     }
     let _ = show_main_window(app.clone());
-    let _ = app.emit("ffmpeg-needed", ());
+    library_window::tell(app, "ffmpeg-needed", serde_json::Value::Null);
     true
 }
 
@@ -795,7 +775,7 @@ fn open_snipper(app: &AppHandle, mode: &str) -> Result<(), String> {
         let app = app.clone();
         std::thread::spawn(move || {
             if let Err(e) = snip_through_portal(&app) {
-                let _ = app.emit("screenshot-failed", &serde_json::json!({ "message": e }));
+                library_window::tell(&app, "screenshot-failed", serde_json::json!({ "message": e }));
             }
         });
         return Ok(());
@@ -881,10 +861,7 @@ pub fn delayed_snip(app: AppHandle, delay_ms: u32) -> Result<(), String> {
         return begin_snip(app, None);
     }
 
-    if let Some(main) = app.get_webview_window("main") {
-        let _ = main.hide();
-    }
-    sync_main_ui_visible(&app);
+    library_window::hide(&app);
 
     let app_handle = app.clone();
     std::thread::spawn(move || {
@@ -932,10 +909,7 @@ fn show_snipper_overlay(app: &AppHandle, mode: &str) -> Result<(), String> {
     use tauri::{PhysicalPosition, PhysicalSize};
 
     // Hide vault so it doesn't sit under the translucent overlay
-    if let Some(main) = app.get_webview_window("main") {
-        let _ = main.hide();
-    }
-    sync_main_ui_visible(app);
+    library_window::hide(app);
 
     let monitors = app.available_monitors().map_err(|e| e.to_string())?;
     if monitors.is_empty() {

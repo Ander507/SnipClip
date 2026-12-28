@@ -705,9 +705,7 @@ fn hide_snipclip_surfaces(app: &AppHandle) -> HiddenSurfaces {
         palette: visible("command_palette"),
     };
     let _ = crate::command_palette::hide_command_palette(app);
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.hide();
-    }
+    crate::library_window::hide(app);
     clipboard::set_main_ui_visible(false);
     hidden
 }
@@ -728,12 +726,7 @@ fn restore_snipclip_surfaces(app: &AppHandle, hidden: &HiddenSurfaces) {
         }
     }
     if hidden.main || !shown {
-        if let Some(win) = app.get_webview_window("main") {
-            let _ = win.unminimize();
-            let _ = win.show();
-            let _ = win.set_focus();
-            clipboard::set_main_ui_visible(true);
-        }
+        crate::library_window::show(app);
     }
 }
 

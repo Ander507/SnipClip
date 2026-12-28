@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { emitTo } from "@tauri-apps/api/event";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Pencil, X } from "lucide-react";
-import { closeScreenshotPopup, windowReady } from "./lib/api";
+import { closeScreenshotPopup, openInLibrary, windowReady } from "./lib/api";
 import { useThemeSync } from "./lib/themeSync";
 
 export interface ScreenshotPopupData {
@@ -111,7 +110,7 @@ export function ScreenshotPopupPage() {
     const { vaultId, width, height } = payload;
     try {
       await closeScreenshotPopup();
-      await emitTo("main", "open-screenshot-editor", { vaultId, width, height });
+      await openInLibrary("open-screenshot-editor", { vaultId, width, height });
     } finally {
       busyRef.current = false;
       setBusy(false);

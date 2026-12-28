@@ -26,6 +26,7 @@ import {
   type PasteTarget,
   type TransformKind,
   type TransformOption,
+  openInLibrary,
 } from "./lib/api";
 import type { ClipboardItem } from "./lib/types";
 import { useThemeSync } from "./lib/themeSync";
@@ -316,7 +317,7 @@ export function CommandPalette() {
   }
 
   function openPopupSettings() {
-    void emit("open-settings", { section: "popup" });
+    void openInLibrary("open-settings", { section: "popup" }).catch(console.error);
     void dismiss();
   }
 

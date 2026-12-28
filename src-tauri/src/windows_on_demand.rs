@@ -30,7 +30,6 @@ pub fn get(app: &AppHandle, label: &'static str) -> Result<WebviewWindow, String
     if let Some(win) = app.get_webview_window(label) {
         return Ok(win);
     }
-    MAIL.lock().forget(label);
     let config = app
         .config()
         .app
@@ -83,11 +82,23 @@ pub fn send(win: &WebviewWindow, event: &str, message: impl serde::Serialize) {
     let Ok(message) = serde_json::to_value(message) else {
         return;
     };
-    // sent while locked, so an older message can't arrive after a newer one
-    let mut mail = MAIL.lock();
-    if let Some(message) = mail.post(win.label(), message) {
+    post(win.label(), message, |message| {
         let _ = win.emit(event, message);
+    });
+}
+
+/// Calls `deliver` if the page listens, else keeps the message for it. Delivering happens while
+/// locked, so an older message can't arrive after a newer one.
+pub fn post(label: &str, message: Value, deliver: impl FnOnce(Value)) {
+    let mut mail = MAIL.lock();
+    if let Some(message) = mail.post(label, message) {
+        deliver(message);
     }
+}
+
+/// The page is gone: messages wait again.
+pub fn forget(label: &str) {
+    MAIL.lock().forget(label);
 }
 
 /// A page calls this once it listens, and gets what it missed.
@@ -131,9 +142,11 @@ fn still_working(label: &str, recording: bool, exports: usize) -> bool {
 pub fn start_keeper(app: AppHandle) {
     let _ = std::thread::Builder::new().name("window-keeper".into()).spawn(move || {
         let mut saving: Vec<String> = Vec::new();
+        let mut library_hidden = None;
         loop {
             std::thread::sleep(CHECK_EVERY);
             remove_unused(&app);
+            crate::library_window::unload_if_unused(&app, &mut library_hidden);
             save_memory(&app, &mut saving);
         }
     });
@@ -159,6 +172,8 @@ fn remove_unused(app: &AppHandle) {
 
 /// `saving` holds the windows already told, so each change is told once.
 fn save_memory(app: &AppHandle, saving: &mut Vec<String>) {
+    // a window made again starts out normal
+    saving.retain(|label| app.get_webview_window(label).is_some());
     for (label, win) in app.webview_windows() {
         let hidden = !win.is_visible().unwrap_or(true);
         if hidden != saving.contains(&label) {

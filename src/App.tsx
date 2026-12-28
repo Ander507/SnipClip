@@ -2,7 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ask, message } from "@tauri-apps/plugin-dialog";
-import { emit, listen } from "@tauri-apps/api/event";
+import { emit, emitTo, listen } from "@tauri-apps/api/event";
 import { TitleBar } from "./components/TitleBar";
 import { Sidebar, LIBRARY_TABS } from "./components/Sidebar";
 import { VideoToolsDialog } from "./components/VideoTools";
@@ -49,6 +49,8 @@ import {
   IS_WINDOWS,
   beginRecord,
   saveReplayClip,
+  libraryHasNothingOpen,
+  windowReady,
 } from "./lib/api";
 import type { PasteTarget } from "./lib/api";
 import {
@@ -374,8 +376,11 @@ function App() {
     // listen() resolves async: if cleanup already ran (StrictMode / re-subscribe), unlisten at once.
     let disposed = false;
     const keep = (u: () => void) => (disposed ? u() : void unsubs.push(u));
+    const registering: Array<Promise<void>> = [];
+    const on = <T,>(event: string, handler: (event: { payload: T }) => void) =>
+      void registering.push(listen<T>(event, handler).then(keep));
 
-    void listen<ClipboardItem>("clipboard-item", (event) => {
+    on<ClipboardItem>("clipboard-item", (event) => {
       if (!event.payload) return;
       // Events carry capped text like the list does
       const item = markTruncated(event.payload);
@@ -394,34 +399,34 @@ function App() {
         return [item, ...base];
       });
       if (!itemsRef.current.some((i) => i.id === item.id)) setSelectedId(item.id);
-    }).then(keep);
+    });
 
     // The popup's GIF tab links here when no KLIPY key is set
-    void listen<{ section?: string }>("open-settings", (event) => {
+    on<{ section?: string }>("open-settings", (event) => {
       setViewerId(null);
       setSettingsSection(event.payload?.section ?? null);
       setView("settings");
       void showMainWindow();
-    }).then(keep);
+    });
 
-    void listen("focus-search", () => {
+    on("focus-search", () => {
       setViewerId(null);
       setView("vault");
       searchRef.current?.focus();
       searchRef.current?.select();
-    }).then(keep);
+    });
 
-    void listen<boolean>("clipboard-paused", (event) => {
+    on<boolean>("clipboard-paused", (event) => {
       setClipboardPaused(Boolean(event.payload));
-    }).then(keep);
+    });
 
     // The popup pinned or cleared something: order and sidebar badges both change
-    void listen("library-changed", () => {
+    on("library-changed", () => {
       void refreshRef.current();
       void refreshCounts();
-    }).then(keep);
+    });
 
-    void listen<{ lineCount?: number; preview?: string; charCount?: number }>("ocr-extracted", (event) => {
+    on<{ lineCount?: number; preview?: string; charCount?: number }>("ocr-extracted", (event) => {
       const lines = event.payload?.lineCount ?? 0;
       const chars = event.payload?.charCount;
       const preview = event.payload?.preview?.trim();
@@ -438,9 +443,9 @@ function App() {
       } else {
         setStatus("OCR text copied", 2000, { tone: "success" });
       }
-    }).then(keep);
+    });
 
-    void listen<{ targetLang?: string; preview?: string }>("auto-translated", (event) => {
+    on<{ targetLang?: string; preview?: string }>("auto-translated", (event) => {
       const lang = (event.payload?.targetLang ?? "en").toUpperCase();
       const preview = event.payload?.preview?.trim();
       setStatus(
@@ -448,29 +453,29 @@ function App() {
         2800
       );
       void refreshCounts();
-    }).then(keep);
+    });
 
-    void listen<{ expression?: string; result?: string }>("math-solved", (event) => {
+    on<{ expression?: string; result?: string }>("math-solved", (event) => {
       const expr = event.payload?.expression?.trim();
       const result = event.payload?.result?.trim();
       if (expr && result) {
         setStatus(`Math: ${expr} → ${result} (clipboard unchanged)`, 2400);
       }
       void refreshCounts();
-    }).then(keep);
+    });
 
-    void listen<{ message?: string }>("hotkey-conflict", (event) => {
+    on<{ message?: string }>("hotkey-conflict", (event) => {
       const msg = event.payload?.message?.trim() || "A hotkey is already taken by another app";
       setStatus(`Hotkey conflict: ${msg}`, 6000, { tone: "error" });
-    }).then(keep);
+    });
 
-    void listen<{ message: string }>("screenshot-failed", (event) => {
+    on<{ message: string }>("screenshot-failed", (event) => {
       setStatus(event.payload.message, 8000, { tone: "error" });
-    }).then(keep);
+    });
 
-    void listen("ffmpeg-needed", () => setAskForFfmpeg(true)).then(keep);
+    on("ffmpeg-needed", () => setAskForFfmpeg(true));
 
-    void listen<{ seconds?: number; vaultId?: number }>("replay-saved", (event) => {
+    on<{ seconds?: number; vaultId?: number }>("replay-saved", (event) => {
       const secs = event.payload?.seconds;
       const vaultId = event.payload?.vaultId;
       setStatus(secs ? `Replay saved (last ${secs}s)` : "Replay saved", 4500, {
@@ -488,12 +493,12 @@ function App() {
               }
             : undefined,
       });
-    }).then(keep);
+    });
 
-    void listen<{ message?: string }>("replay-error", (event) => {
+    on<{ message?: string }>("replay-error", (event) => {
       const msg = event.payload?.message?.trim() || "Could not save the replay";
       setStatus(msg, 5000, { tone: "error" });
-    }).then(keep);
+    });
 
     // A dialog, not a toast: it says where the previous or damaged library is kept.
     void takeStartupNotice()
@@ -502,7 +507,7 @@ function App() {
       )
       .catch(console.error);
 
-    void listen<{ locked?: boolean }>("vault-lock-changed", (event) => {
+    on<{ locked?: boolean }>("vault-lock-changed", (event) => {
       const locked = Boolean(event.payload?.locked);
       setVaultLocked(locked);
       setVaultPassword("");
@@ -514,9 +519,9 @@ function App() {
         // Launch read the locked placeholder's default settings — load the real theme now.
         void fetchSettingsWithRetry().then(applyLoadedSettings).catch(console.error);
       }
-    }).then(keep);
+    });
 
-    void listen<ScreenshotEditorRequest>("open-screenshot-editor", (event) => {
+    on<ScreenshotEditorRequest>("open-screenshot-editor", (event) => {
       const payload = event.payload;
       if (!payload) return;
       void (async () => {
@@ -547,7 +552,13 @@ function App() {
           setStatus(String(err), 2400, { tone: "error" });
         }
       })();
-    }).then(keep);
+    });
+
+    // What was sent to the library before this page could listen
+    void Promise.all(registering)
+      .then(() => (disposed ? null : windowReady<{ event: string; payload: unknown }>()))
+      .then((missed) => missed && emitTo("main", missed.event, missed.payload))
+      .catch(console.error);
 
     return () => {
       disposed = true;
@@ -842,6 +853,13 @@ function App() {
         void refreshCounts();
       });
   }, [refreshCounts, setStatus]);
+
+  // Hidden for a while, the library is unloaded, unless something here would be lost
+  const nothingOpen =
+    view === "vault" && !capture && viewerId == null && !askForFfmpeg && !savingClip && !vaultUnlocking;
+  useEffect(() => {
+    void libraryHasNothingOpen(nothingOpen).catch(console.error);
+  }, [nothingOpen]);
 
   // Don't drop a pending delete if the window reloads mid-countdown
   useEffect(() => commitPendingDelete, [commitPendingDelete]);

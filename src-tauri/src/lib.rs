@@ -33,6 +33,7 @@ mod translate;
 mod vault;
 mod video_edit;
 mod video_editor_window;
+mod library_window;
 mod windows_on_demand;
 
 use db::Database;
@@ -149,6 +150,8 @@ pub fn run() {
             commands::start_region_recording,
             commands::ffmpeg_status,
             windows_on_demand::window_ready,
+            library_window::open_in_library,
+            library_window::library_has_nothing_open,
             commands::install_ffmpeg,
             commands::cancel_ffmpeg_download,
             commands::stop_region_recording,
@@ -215,20 +218,10 @@ pub fn run() {
             let start_hidden = !at_rest_locked
                 && std::env::args().any(|a| a == "--minimized" || a == "--autostart");
 
-            // The vault window is built here instead of from config: it then only exists once the
-            // DB is managed (its first IPC can't race setup), and transparency — needed for
-            // Mica / Acrylic — stays Windows-only. WebKitGTK can draw a blank transparent window.
-            if let Some(mut main_config) = app
-                .config()
-                .app
-                .windows
-                .iter()
-                .find(|w| w.label == "main")
-                .cloned()
-            {
-                main_config.transparent = cfg!(windows);
-                main_config.visible = !start_hidden;
-                tauri::WebviewWindowBuilder::from_config(app.handle(), &main_config)?.build()?;
+            // Built here instead of from config, so its first call can't come before the database is
+            // there. Started hidden, it is made when first opened, unless it has something to say.
+            if !start_hidden || app.state::<parking_lot::Mutex<Option<backup::StartupNotice>>>().lock().is_some() {
+                library_window::build(app.handle(), !start_hidden)?;
             }
 
             if at_rest_locked {
@@ -266,10 +259,7 @@ pub fn run() {
                     eprintln!("hotkey plugin setup skipped: {e}");
                     // Surface the conflict to the UI so users know why their hotkey is dead
                     // instead of blaming SnipClip — usually Win+V, Snipping Tool, or Game Bar took it.
-                    let _ = app.emit(
-                        "hotkey-conflict",
-                        &serde_json::json!({ "message": e }),
-                    );
+                    library_window::tell(app.handle(), "hotkey-conflict", serde_json::json!({ "message": e }));
                 }
             }
 
@@ -339,7 +329,7 @@ pub fn run() {
                 api.prevent_close();
                 let _ = window.hide();
                 if window.label() == "main" {
-                    clipboard::set_main_ui_visible(false);
+                    library_window::hide(window.app_handle());
                 }
                 if window.label() == "screenshot_popup" {
                     let _ = screenshot_popup::hide_screenshot_popup(window.app_handle());

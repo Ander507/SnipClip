@@ -665,6 +665,16 @@ export function windowReady<T>(): Promise<T | null> {
   return invoke("window_ready");
 }
 
+/** Opens the library, which may have to load first, and has it act on `event`. */
+export function openInLibrary(event: "open-settings" | "open-screenshot-editor", payload: object): Promise<void> {
+  return invoke("open_in_library", { event, payload });
+}
+
+/** Tells the app if the hidden library can be unloaded without losing anything. */
+export function libraryHasNothingOpen(nothing: boolean): Promise<void> {
+  return invoke("library_has_nothing_open", { nothing });
+}
+
 export interface FfmpegStatus {
   path: string | null;
   /** SnipClip downloaded it itself. */

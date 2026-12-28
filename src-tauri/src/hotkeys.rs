@@ -2,7 +2,7 @@ use crate::db::AppSettings;
 use parking_lot::Mutex;
 use std::str::FromStr;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 pub struct HotkeyState {
@@ -444,7 +444,7 @@ pub fn install_plugin(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>>
                     crate::commands::save_replay_in_background(app.clone());
                 } else if clip.as_ref().is_some_and(|c| *shortcut == *c) {
                     let _ = crate::commands::toggle_main_window(app.clone());
-                    let _ = app.emit("focus-search", ());
+                    crate::library_window::tell(app, "focus-search", serde_json::Value::Null);
                 } else if snip.as_ref().is_some_and(|s| *shortcut == *s) {
                     if snip_delay_enabled && snip_delay_ms > 0 {
                         let _ = crate::commands::delayed_snip(app.clone(), snip_delay_ms);
@@ -473,10 +473,7 @@ pub fn bootstrap_nonblocking(app: &AppHandle, settings: &AppSettings) -> Result<
     std::thread::spawn(move || {
         if let Err(e) = register_hotkeys(&handle, &settings) {
             eprintln!("hotkey registration skipped: {e}");
-            let _ = handle.emit(
-                "hotkey-conflict",
-                &serde_json::json!({ "message": e }),
-            );
+            crate::library_window::tell(&handle, "hotkey-conflict", serde_json::json!({ "message": e }));
         }
     });
     Ok(())
