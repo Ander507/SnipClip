@@ -75,7 +75,7 @@ Everything in SnipClip runs locally in Rust: no cloud, no account, no telemetry.
 | Record region | `Ctrl+Shift+R` |
 
 Inside the vault: `↑↓` navigate, `Enter` copy, `P` pin, `Delete` remove, `1`-`7` switch tab  
-In snip editor: `B` blur · `R` blackout redact · `Ctrl+Z` undo
+In snip editor: `B` blur · `R` blackout redact · `Ctrl+Z` undo. Use blackout for passwords: a blur can sometimes be undone. Hiding something also replaces the original saved in Pictures.
 
 ## Features
 

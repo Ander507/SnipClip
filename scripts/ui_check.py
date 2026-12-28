@@ -44,6 +44,7 @@ FAKE = r"""
     delete_item: ({ id }) => { items = items.filter((i) => i.id !== id); },
     get_settings: () => ({ directPasteEnabled: true, klipyApiKey: "x", ...options.settings }),
     update_settings: ({ settings }) => settings,
+    update_vault_image: () => window.fake.original ?? "replaced",
     get_item: ({ id }) => { const it = items.find((i) => i.id === id); return it && { ...it, contentTruncated: false,
       content: it.contentTruncated ? it.content + "THE END" : it.content }; },
     app_status: () => ({ replay: { enabled: true, running: true, bufferedSecs: 60, targetSecs: 60, error: null, encoder: "NVENC" },
@@ -297,6 +298,55 @@ with sync_playwright() as p:
         shown += [page.get_by_text(t, exact=True).count() > 0 for t in ("Screen recorder", "Direct paste into previous app")]
         check(f"{system}: Windows-only features are {'shown' if system == 'Windows' else 'hidden'}", shown == [system == "Windows"] * 5, shown)
         page.close()
+
+    # Screenshot editor: what was hidden must not come back, in the picture or in the saved file
+    page = open_page(mixed=True)
+    page.evaluate("""fake.emit("open-screenshot-editor", { vaultId: 2, width: 640, height: 360 })""")
+    page.wait_for_selector("[data-snip-editor]")
+    page.wait_for_timeout(300)
+    scale = min(920 / 640, 540 / 360, 2)
+    left, top = (1000 - 640 * scale) / 2, (700 - 360 * scale) / 2 + 10
+
+    def drag(key, x0, y0, x1, y1):
+        page.keyboard.press(key)
+        page.mouse.move(left + x0 * scale, top + y0 * scale)
+        page.mouse.down()
+        page.mouse.move(left + x1 * scale, top + y1 * scale, steps=4)
+        page.mouse.up()
+
+    drag("r", 40.4, 40.4, 200.6, 100.6)
+    drag("b", 100, 20, 300, 120)
+    page.wait_for_timeout(100)
+    names = page.evaluate("[...document.querySelectorAll('[data-snip-editor] button')].map(b => b.title || b.ariaLabel || '').join('|')")
+    check("editor: blur is not presented as safe", "Blur secrets" not in names and "Blackout" in names, names)
+    page.get_by_role("button", name="Copy").last.click()
+    page.wait_for_timeout(300)
+    saved = page.evaluate("""(async () => {
+      const call = fake.calls.find((c) => c.cmd === "update_vault_image");
+      if (!call) return null;
+      const img = new Image(); img.src = call.args.dataUrl; await img.decode();
+      const c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
+      const x = c.getContext("2d"); x.drawImage(img, 0, 0);
+      const at = (px, py) => Math.max(...x.getImageData(px, py, 1, 1).data.slice(0, 3));
+      const edgeBlue = () => { const d = x.getImageData(40, 48, 1, 45).data; let t = 0; for (let i = 2; i < d.length; i += 4) t += d[i]; return Math.round(t / 45); };
+      return { under: at(150, 70), edge: edgeBlue(), blurred: at(280, 60), hides: call.args.hides };
+    })()""")
+    check("editor: a blur over a blackout keeps it black", saved and saved["under"] < 90, saved)
+    check("editor: a blackout covers its edge pixels fully", saved and saved["edge"] < 62, saved)
+    check("editor: hiding something also replaces the saved picture", saved and saved["hides"] is True, saved)
+    page.close()
+
+    page = open_page(mixed=True)
+    page.evaluate("fake.original = 'changedElsewhere'")
+    page.evaluate("""fake.emit("open-screenshot-editor", { vaultId: 2, width: 640, height: 360 })""")
+    page.wait_for_selector("[data-snip-editor]")
+    page.wait_for_timeout(300)
+    drag("r", 40, 40, 200, 100)
+    page.get_by_role("button", name="Copy").last.click()
+    page.wait_for_timeout(900)
+    check("editor: a kept original is reported and the editor stays open",
+          page.locator("[data-snip-editor]").get_by_text("It may still show what you hid").count() == 1)
+    page.close()
 
     # Wayland takes screenshots outside the app, so a failure has to be told
     page = open_page()

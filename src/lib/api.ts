@@ -251,13 +251,18 @@ export function saveSnipToVault(
   return invoke("save_snip_to_vault", { dataUrl, width, height });
 }
 
+/** What happened to the picture file in Pictures after part of a screenshot was hidden. */
+export type SavedOriginal = "none" | "replaced" | "changedElsewhere" | "unknown";
+
+/** `hides`: something was covered, so the saved original is replaced too. */
 export function updateVaultImage(
   id: number,
   dataUrl: string,
   width: number,
-  height: number
-): Promise<ClipboardItem> {
-  return invoke("update_vault_image", { id, dataUrl, width, height });
+  height: number,
+  hides: boolean
+): Promise<SavedOriginal> {
+  return invoke("update_vault_image", { id, dataUrl, width, height, hides });
 }
 
 export function listThemePacks(): Promise<import("./theme").ThemePack[]> {

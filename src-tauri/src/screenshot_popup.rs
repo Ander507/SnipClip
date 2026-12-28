@@ -1,4 +1,4 @@
-use crate::snip;
+use crate::db::Database;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,17 +52,10 @@ pub fn pictures_screenshots_dir() -> Result<PathBuf, String> {
 }
 
 // implementing a frameless overlay window and background thread logic for the macOS-style save/copy/popup flow
-pub fn save_screenshot_to_pictures(data_url: &str) -> Result<String, String> {
-    let dir = pictures_screenshots_dir()?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let filename = format!(
-        "SnipClip_{}.png",
-        chrono::Local::now().format("%Y%m%d_%H%M%S")
-    );
-    let path = dir.join(&filename);
-    let path_str = path.to_string_lossy().into_owned();
-    snip::save_png_data_url(data_url, &path_str)?;
-    Ok(path_str)
+pub fn save_screenshot_to_pictures(db: &Database, id: i64, data_url: &str) -> Result<(), String> {
+    let png = crate::commands::decode_image_data_url(data_url)?;
+    let name = format!("SnipClip_{}", chrono::Local::now().format("%Y%m%d_%H%M%S"));
+    crate::screenshot_files::save_new(db, id, &png, &pictures_screenshots_dir()?, &name).map(|_| ())
 }
 
 fn primary_monitor_bottom_right(

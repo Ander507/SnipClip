@@ -562,6 +562,15 @@ const ITEM_INDEXES: &str = "
     CREATE INDEX IF NOT EXISTS idx_items_created ON items(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_items_type ON items(content_type);
     CREATE INDEX IF NOT EXISTS idx_items_pinned_created ON items(is_pinned DESC, created_at DESC);
+    CREATE TABLE IF NOT EXISTS screenshot_files (
+        path TEXT PRIMARY KEY NOT NULL,
+        item_id INTEGER NOT NULL,
+        fingerprint TEXT NOT NULL
+    );
+    CREATE TRIGGER IF NOT EXISTS forget_screenshot_files AFTER DELETE ON items
+    BEGIN
+        DELETE FROM screenshot_files WHERE item_id = OLD.id;
+    END;
 ";
 
 impl Database {
@@ -1444,6 +1453,54 @@ impl Database {
     }
 
     /// Insert with capture metadata (source process, image pixel size).
+    /// Like `insert_with_meta`, but gives back the entry when the same content was just saved.
+    pub fn insert_or_reuse(
+        &self,
+        content_type: &str,
+        content: &str,
+        preview: &str,
+        meta: &ItemMeta,
+    ) -> Result<ClipboardItem, String> {
+        match self.insert_with_meta(content_type, content, preview, meta) {
+            Err(e) if e == "duplicate" => {}
+            other => return other,
+        }
+        let id = {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            conn.query_row(
+                "SELECT id FROM (SELECT id, content_type, content FROM items ORDER BY id DESC LIMIT 8)
+                 WHERE content_type = ?1 AND content = ?2",
+                params![content_type, content],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?
+        };
+        self.get(id)?.ok_or_else(|| "item not found".to_string())
+    }
+
+    /// Remembers which saved picture belongs to a screenshot, and what SnipClip wrote in it.
+    pub fn link_screenshot_file(&self, id: i64, path: &str, fingerprint: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO screenshot_files (path, item_id, fingerprint) VALUES (?1, ?2, ?3)",
+            params![path, id, fingerprint],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+
+    /// The saved pictures of a screenshot: path and fingerprint.
+    pub fn screenshot_files(&self, id: i64) -> Result<Vec<(String, String)>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT path, fingerprint FROM screenshot_files WHERE item_id = ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
     pub fn insert_with_meta(
         &self,
         content_type: &str,
@@ -1565,6 +1622,8 @@ impl Database {
         height: Option<u32>,
     ) -> Result<ClipboardItem, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        // The old picture may show what the edit hides, so wipe it instead of only freeing it
+        let _ = conn.execute_batch("PRAGMA secure_delete = ON;");
         // Crops change the pixel size — keep the stored dimensions in step (None keeps the old value)
         let updated = conn
             .execute(
@@ -1573,7 +1632,9 @@ impl Database {
                  WHERE id = ?3 AND content_type IN ('image', 'screenshot')",
                 params![content, preview, id, width, height],
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string());
+        let _ = conn.execute_batch("PRAGMA secure_delete = OFF; PRAGMA wal_checkpoint(TRUNCATE);");
+        let updated = updated?;
         if updated == 0 {
             return Err("item not found".into());
         }

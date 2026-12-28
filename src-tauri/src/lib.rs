@@ -21,6 +21,7 @@ mod replay;
 mod replay_toast;
 mod scratch;
 mod screen_capture;
+mod screenshot_files;
 mod screenshot_popup;
 mod snip;
 mod status;

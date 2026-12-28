@@ -116,7 +116,7 @@ If audio capture, screen capture or the final merge fails, the app deletes every
 |---|---|---|---|
 | S1 (B7) | The Windows "do not record" clipboard flags are ignored, so passwords copied from a password manager can be stored. Windows and Ditto honour them. `clipboard.rs:340-359` | Traced | Check the flags before reading; ship default exclusions for password managers |
 | S2 (B10, F8) | With auto-translate on, copied text is sent to MyMemory inside a web address. It is off by default, but the README says nothing leaves the machine. `translate.rs:109` | Traced | Store first, translate later; skip secrets; name the service; correct the README |
-| S3 (C13) | Every screenshot is saved before editing, so the unredacted original stays in Pictures. A blur over a blackout redraws the original underneath it | Traced | Replace the original, apply blackouts last, stop presenting blur as safe |
+| S3 (C13) | Every screenshot is saved before editing, so the unredacted original stays in Pictures. A blur over a blackout redraws the original underneath it | Traced | Fixed on `v2`: the saved file, library data and clipboard copy are replaced too, blur never sees the original, and its label says it can be undone |
 | S4 (C12) | Trimmed footage can stay inside the exported file. `video_edit.rs:114-149` | Reproduced in part | Re-encode around the cut |
 | S5 (C3, C17) | ffmpeg can keep recording the screen after a crash or update, at about 7 GB per hour. Separately, old footage is not cleaned up | Leftover footage **observed**: 134 MB from an earlier session in `%TEMP%\snipclip-replay`. Continued recording reproduced in part | Tie child processes to the app with a job object; clean up at startup |
 | S6 (C11) | ffmpeg is downloaded without asking and run without an integrity check. `recording.rs:188-198` | Traced | Bundle or pin a version, verify its hash, ask first |
@@ -158,7 +158,7 @@ The full list is in the linked reports. These matter most for the V2 design:
 - **History stops at 1,000 items** and images are stored as text inside the main table (B16).
 - **Deleted clips can be recovered** from the database file (B19), and a deleted item returns if the app quits within 5 seconds (F10).
 - **No database version number and no backup before migrations** (B20). Fixed on `v2`.
-- **Screenshots and recordings are stored twice** (B13), and repeating an identical screenshot fails (B14).
+- **Screenshots and recordings are stored twice** (B13), and repeating an identical screenshot fails (B14). Fixed on `v2`.
 - **Slow work runs on the interface thread** (B22, C21, C47).
 - **No content security policy, and every window has every permission** (B15, F23). No way to exploit this was found.
 - **Accessibility:** the popup and dropdowns cannot be fully used from the keyboard (F15–F17), modals do not hold focus (F18), and some text fails WCAG AA contrast (F20).

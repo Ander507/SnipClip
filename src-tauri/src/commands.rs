@@ -3,6 +3,7 @@ use crate::backup::{self, BackupSummary, StartupNotice};
 use crate::clipboard;
 use crate::db::{AppSettings, ClipboardItem, Database, ItemMeta};
 use crate::hotkeys::{self, HotkeyState};
+use crate::screenshot_files::SavedOriginal;
 use crate::screenshot_popup::{self, ScreenshotPopupPayload};
 use crate::snip::{self, CaptureResult};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -18,7 +19,7 @@ fn sync_main_ui_visible(app: &AppHandle) {
     clipboard::set_main_ui_visible(visible);
 }
 
-fn decode_image_data_url(data_url: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn decode_image_data_url(data_url: &str) -> Result<Vec<u8>, String> {
     let b64 = data_url
         .strip_prefix("data:image/png;base64,")
         .or_else(|| data_url.strip_prefix("data:image/jpeg;base64,"))
@@ -596,7 +597,7 @@ pub fn save_snip(data_url: String, path: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn copy_image(data_url: String) -> Result<(), String> {
-    clipboard::write_image_to_clipboard(&data_url)
+    clipboard::ignore_own_writes(|| clipboard::write_image_to_clipboard(&data_url))
 }
 
 #[tauri::command]
@@ -622,24 +623,49 @@ fn screenshot_meta(width: u32, height: u32) -> ItemMeta {
     }
 }
 
+/// The latest screenshot SnipClip put on the clipboard: its entry and the clipboard's number.
+static SNIP_ON_CLIPBOARD: parking_lot::Mutex<Option<(i64, u32)>> = parking_lot::Mutex::new(None);
+
+/// Stores an edited picture. With `hides` something was covered, so the original has to go from
+/// the saved file and the clipboard too.
 #[tauri::command]
-pub fn update_vault_image(
+pub async fn update_vault_image(
     db: State<'_, Arc<Database>>,
     id: i64,
     data_url: String,
     width: u32,
     height: u32,
-) -> Result<ClipboardItem, String> {
-    let preview =
-        build_thumb_preview(&data_url).unwrap_or_else(|_| format!("{width}×{height} snip"));
-    db.update_image_content(
-        id,
-        &data_url,
-        &preview,
-        Some(width).filter(|w| *w > 0),
-        Some(height).filter(|h| *h > 0),
-    )
-    .map(|item| item.for_event())
+    hides: bool,
+) -> Result<SavedOriginal, String> {
+    let db = db.inner().clone();
+    blocking(move || {
+        let preview =
+            build_thumb_preview(&data_url).unwrap_or_else(|_| format!("{width}×{height} snip"));
+        let update = || {
+            db.update_image_content(
+                id,
+                &data_url,
+                &preview,
+                Some(width).filter(|w| *w > 0),
+                Some(height).filter(|h| *h > 0),
+            )
+            .map(|_| ())
+        };
+        if !hides {
+            update()?;
+            return Ok(SavedOriginal::None);
+        }
+        let png = decode_image_data_url(&data_url)?;
+        let dir = screenshot_popup::pictures_screenshots_dir()?;
+        let saved = crate::screenshot_files::hide_in_screenshot(&db, id, &dir, &png, update);
+        let copied = *SNIP_ON_CLIPBOARD.lock();
+        if copied == Some((id, clipboard::change_number())) {
+            clipboard::ignore_own_writes(|| clipboard::write_image_to_clipboard(&data_url))?;
+            *SNIP_ON_CLIPBOARD.lock() = Some((id, clipboard::change_number()));
+        }
+        saved
+    })
+    .await
 }
 
 fn build_thumb_preview(data_url: &str) -> Result<String, String> {
@@ -751,9 +777,10 @@ fn snip_through_portal(app: &AppHandle) -> Result<(), String> {
     };
     let png = std::fs::read(&path).map_err(|e| format!("could not read the screenshot: {e}"))?;
     let shot = snip::capture_result_from_png_bytes(&png, "desktop")?;
-    // the desktop already saved the picture, so its file stays where it put it
-    finalize_screenshot(app.clone(), app.state(), shot.data_url, shot.width, shot.height)?;
-    Ok(())
+    // the desktop already saved the picture: its file stays, unless part of it gets hidden
+    let done = finalize_screenshot(app.clone(), app.state(), shot.data_url, shot.width, shot.height)?;
+    let db: State<'_, Arc<Database>> = app.state();
+    crate::screenshot_files::link_existing(&db, done.vault_id, &path, &png)
 }
 
 /// What a second start of SnipClip asks the running one to do. Desktops without global
@@ -1310,8 +1337,9 @@ pub fn finalize_screenshot(
 ) -> Result<FinalizeScreenshotResult, String> {
     let preview =
         build_thumb_preview(&data_url).unwrap_or_else(|_| format!("{width}×{height} snip"));
+    // The same picture twice is still a screenshot the user asked for: copy and save it again.
     let item = db
-        .insert_with_meta("screenshot", &data_url, &preview, &screenshot_meta(width, height))
+        .insert_or_reuse("screenshot", &data_url, &preview, &screenshot_meta(width, height))
         .map(|item| item.for_event())?;
 
     let payload = ScreenshotPopupPayload {
@@ -1330,11 +1358,14 @@ pub fn finalize_screenshot(
     let _ = hide_main_window(app.clone());
 
     // Copy immediately so paste works right after the snip (disk save can lag).
-    clipboard::write_image_to_clipboard(&data_url)?;
+    // It is in the library already, so the monitor must not add it a second time.
+    clipboard::ignore_own_writes(|| clipboard::write_image_to_clipboard(&data_url))?;
+    *SNIP_ON_CLIPBOARD.lock() = Some((item.id, clipboard::change_number()));
 
-    let data_for_bg = data_url;
+    let db = db.inner().clone();
+    let id = item.id;
     std::thread::spawn(move || {
-        if let Err(e) = screenshot_popup::save_screenshot_to_pictures(&data_for_bg) {
+        if let Err(e) = screenshot_popup::save_screenshot_to_pictures(&db, id, &data_url) {
             eprintln!("screenshot save failed: {e}");
         }
     });
@@ -1557,7 +1588,9 @@ pub fn save_processed_recording(
     };
 
     // CF_HDROP so Discord / Explorer / Slack paste the real .mp4/.gif file, not a path string
-    clipboard::write_files_to_clipboard(&[std::path::PathBuf::from(&file_path)])?;
+    clipboard::ignore_own_writes(|| {
+        clipboard::write_files_to_clipboard(&[std::path::PathBuf::from(&file_path)])
+    })?;
 
     if let Some(raw) = discard_input.filter(|raw| *raw != file_path) {
         // the untouched original stays recoverable

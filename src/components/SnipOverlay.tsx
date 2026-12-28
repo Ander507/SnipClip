@@ -56,8 +56,8 @@ const TOOLS: { id: AnnotateTool; icon: typeof Pen; label: string }[] = [
   { id: "rect", icon: Square, label: "Rectangle" },
   { id: "circle", icon: Circle, label: "Circle" },
   { id: "highlight", icon: Highlighter, label: "Highlight" },
-  { id: "blur", icon: Droplets, label: "Blur secrets" },
-  { id: "redact", icon: EyeOff, label: "Blackout redact" },
+  { id: "blur", icon: Droplets, label: "Blur (B). Can sometimes be undone, use Blackout for passwords" },
+  { id: "redact", icon: EyeOff, label: "Blackout (R). Hides it for good" },
   { id: "number", icon: Hash, label: "Callout" },
   { id: "eyedropper", icon: Pipette, label: "Color picker" },
 ];
@@ -120,45 +120,29 @@ function computeLayout(
   return { ax, ay, scale, fit, aw, ah };
 }
 
-/**
- * Seamless image-space gaussian blur (no mosaic grid, no background tint).
- * Samples with edge padding so filter blur doesn't darken at the clip boundary.
- */
+/** Blurs what is on the canvas so far. It never sees the original, so it can't undo a blackout. */
 function drawBlurRegion(
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
   x: number,
   y: number,
   w: number,
   h: number,
-  ox: number,
-  oy: number,
-  scale: number,
   blurStrength: number
 ) {
+  const { width, height } = ctx.canvas;
   const sx = Math.max(0, Math.floor(x));
   const sy = Math.max(0, Math.floor(y));
-  const sw = Math.max(1, Math.min(img.naturalWidth - sx, Math.ceil(w)));
-  const sh = Math.max(1, Math.min(img.naturalHeight - sy, Math.ceil(h)));
+  const sw = Math.min(width - sx, Math.ceil(w));
+  const sh = Math.min(height - sy, Math.ceil(h));
   if (sw < 2 || sh < 2) return;
 
   const radius = Math.max(1, Math.round(blurStrength));
-  const pad = Math.ceil(radius * 3);
-
-  // Expanded sample (clamped to image) so blur kernel has neighbors — no dark fringe
+  const pad = radius * 3;
+  // A larger sample gives the blur its neighbours, so the edges don't darken
   const srcX = Math.max(0, sx - pad);
   const srcY = Math.max(0, sy - pad);
-  const srcR = Math.min(img.naturalWidth, sx + sw + pad);
-  const srcB = Math.min(img.naturalHeight, sy + sh + pad);
-  const srcW = Math.max(1, srcR - srcX);
-  const srcH = Math.max(1, srcB - srcY);
-
-  const temp = document.createElement("canvas");
-  temp.width = srcW;
-  temp.height = srcH;
-  const tctx = temp.getContext("2d");
-  if (!tctx) return;
-  tctx.drawImage(img, srcX, srcY, srcW, srcH, 0, 0, srcW, srcH);
+  const srcW = Math.min(width, sx + sw + pad) - srcX;
+  const srcH = Math.min(height, sy + sh + pad) - srcY;
 
   const blurred = document.createElement("canvas");
   blurred.width = srcW;
@@ -166,43 +150,18 @@ function drawBlurRegion(
   const bctx = blurred.getContext("2d");
   if (!bctx) return;
   bctx.filter = `blur(${radius}px)`;
-  bctx.drawImage(temp, 0, 0);
-  bctx.filter = "none";
-
-  const cutX = sx - srcX;
-  const cutY = sy - srcY;
-  const dx = ox + sx * scale;
-  const dy = oy + sy * scale;
-  const dw = sw * scale;
-  const dh = sh * scale;
-
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(dx, dy, dw, dh);
-  ctx.clip();
-  ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(blurred, cutX, cutY, sw, sh, dx, dy, dw, dh);
-  ctx.restore();
+  bctx.drawImage(ctx.canvas, srcX, srcY, srcW, srcH, 0, 0, srcW, srcH);
+  ctx.drawImage(blurred, sx - srcX, sy - srcY, sw, sh, sx, sy, sw, sh);
 }
 
 /** Solid blackout for API keys / passwords before sharing a snip. */
-function drawRedactRegion(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  ox: number,
-  oy: number,
-  scale: number
-) {
-  const left = Math.min(x, x + w);
-  const top = Math.min(y, y + h);
-  const dx = ox + left * scale;
-  const dy = oy + top * scale;
-  const dw = Math.abs(w) * scale;
-  const dh = Math.abs(h) * scale;
-  if (dw < 1 || dh < 1) return;
+function drawRedactRegion(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
+  if (w === 0 || h === 0) return;
+  // Whole pixels: a half covered edge would let the original shine through
+  const dx = Math.floor(x);
+  const dy = Math.floor(y);
+  const dw = Math.ceil(x + w) - dx;
+  const dh = Math.ceil(y + h) - dy;
   ctx.fillStyle = "#0a0a0a";
   ctx.fillRect(dx, dy, dw, dh);
   // Stronger hatch + thin border so blackout is obvious on dark screenshots
@@ -211,8 +170,8 @@ function drawRedactRegion(
   ctx.rect(dx, dy, dw, dh);
   ctx.clip();
   ctx.strokeStyle = "rgba(255,255,255,0.22)";
-  ctx.lineWidth = Math.max(1, scale);
-  const step = Math.max(5, 7 * scale);
+  ctx.lineWidth = 1;
+  const step = 7;
   for (let t = -dh; t < dw + dh; t += step) {
     ctx.beginPath();
     ctx.moveTo(dx + t, dy);
@@ -221,7 +180,7 @@ function drawRedactRegion(
   }
   ctx.restore();
   ctx.strokeStyle = "rgba(255,80,80,0.55)";
-  ctx.lineWidth = Math.max(1.5, 2 * scale);
+  ctx.lineWidth = 2;
   ctx.strokeRect(dx + 0.5, dy + 0.5, Math.max(0, dw - 1), Math.max(0, dh - 1));
 }
 
@@ -319,13 +278,18 @@ export function SnipOverlay({ capture, onClose, onSaved }: Props) {
   const currentRef = useRef<Stroke | null>(null);
   const strokesRef = useRef(strokes);
   const redoRef = useRef(redoStack);
-  const blurStrengthRef = useRef(blurStrength);
+  /** The edited picture at full size, and what it was drawn from. */
+  const pictureRef = useRef<{
+    canvas: HTMLCanvasElement;
+    img: HTMLImageElement;
+    strokes: Stroke[];
+    live: Stroke | null;
+  } | null>(null);
   const rafRef = useRef<number | null>(null);
   const canvasSizeRef = useRef({ w: 0, h: 0 });
   const sampleCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
-  blurStrengthRef.current = blurStrength;
   strokesRef.current = strokes;
   redoRef.current = redoStack;
   viewRef.current = { zoom: zoomLevel, panX, panY };
@@ -411,7 +375,7 @@ export function SnipOverlay({ capture, onClose, onSaved }: Props) {
     const { zoom, panX: px, panY: py } = viewRef.current;
     const layout = computeLayout(capture.width, capture.height, zoom, px, py);
     layoutRef.current = layout;
-    const { ax, ay, scale, aw, ah } = layout;
+    const { ax, ay, aw, ah } = layout;
 
     // Always opaque — theme translucency/glass would leave trails on redraw
     ctx.save();
@@ -422,18 +386,16 @@ export function SnipOverlay({ capture, onClose, onSaved }: Props) {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.restore();
 
-    ctx.drawImage(img, 0, 0, capture.width, capture.height, ax, ay, aw, ah);
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(ax, ay, aw, ah);
-    ctx.clip();
-
+    // Panning and zooming reuse the finished picture
     const live = currentRef.current;
-    const all = live ? [...strokesRef.current, live] : strokesRef.current;
-    const strength = blurStrengthRef.current;
-    for (const s of all) drawStroke(ctx, s, ax, ay, scale, img, strength);
-    ctx.restore();
+    const done = pictureRef.current;
+    if (!done || done.img !== img || done.strokes !== strokesRef.current || done.live !== live) {
+      const canvas = done?.canvas ?? document.createElement("canvas");
+      const strokes = live ? [...strokesRef.current, live] : strokesRef.current;
+      drawPicture(canvas, img, capture.width, capture.height, strokes);
+      pictureRef.current = { canvas, img, strokes: strokesRef.current, live };
+    }
+    ctx.drawImage(pictureRef.current!.canvas, ax, ay, aw, ah);
   }, [capture.width, capture.height]);
 
   const scheduleRedraw = useCallback(() => {
@@ -493,7 +455,7 @@ export function SnipOverlay({ capture, onClose, onSaved }: Props) {
 
   useEffect(() => {
     redraw();
-  }, [blurStrength, zoomLevel, panX, panY, redraw]);
+  }, [zoomLevel, panX, panY, redraw]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -729,26 +691,33 @@ export function SnipOverlay({ capture, onClose, onSaved }: Props) {
   async function exportAnnotated() {
     if (!imgRef.current) return null;
     const off = document.createElement("canvas");
-    off.width = capture.width;
-    off.height = capture.height;
-    const ctx = off.getContext("2d")!;
-    ctx.drawImage(imgRef.current, 0, 0);
-    for (const s of strokesRef.current) {
-      drawStroke(ctx, s, 0, 0, 1, imgRef.current);
-    }
+    drawPicture(off, imgRef.current, capture.width, capture.height, strokesRef.current);
     return { dataUrl: off.toDataURL("image/png"), w: off.width, h: off.height };
   }
 
-  async function persistAnnotated(dataUrl: string, w: number, h: number) {
+  /** Stores the edit. Returns what the user must know about the saved original, if anything. */
+  async function persistAnnotated(dataUrl: string, w: number, h: number): Promise<string | null> {
     if (capture.vaultId != null) {
-      await updateVaultImage(capture.vaultId, dataUrl, w, h);
-      return;
+      const saved = await updateVaultImage(capture.vaultId, dataUrl, w, h, strokesRef.current.some(hides));
+      if (saved === "changedElsewhere")
+        return "The file in Pictures was changed by another program, so it was kept. It may still show what you hid.";
+      if (saved === "unknown")
+        return "The original file was not found. If it is still in Pictures\\SnipClip, it shows what you hid.";
+      return null;
     }
     try {
       await saveSnipToVault(dataUrl, w, h);
     } catch (err) {
       if (!String(err).toLowerCase().includes("duplicate")) throw err;
     }
+    return null;
+  }
+
+  function finish(message: string, warning: string | null) {
+    onSaved();
+    // A warning stays open until it is read
+    showToast(warning ? `${message}. ${warning}` : message, warning ? 12000 : undefined);
+    if (!warning) closeTimerRef.current = window.setTimeout(onClose, 450);
   }
 
   async function handleCopy() {
@@ -757,10 +726,7 @@ export function SnipOverlay({ capture, onClose, onSaved }: Props) {
       const out = await exportAnnotated();
       if (!out) return;
       await copyImage(out.dataUrl);
-      await persistAnnotated(out.dataUrl, out.w, out.h);
-      showToast("Copied to clipboard");
-      onSaved();
-      closeTimerRef.current = window.setTimeout(onClose, 450);
+      finish("Copied to clipboard", await persistAnnotated(out.dataUrl, out.w, out.h));
     } catch (err) {
       showToast(String(err));
     } finally {
@@ -779,10 +745,7 @@ export function SnipOverlay({ capture, onClose, onSaved }: Props) {
       });
       if (path) {
         await saveSnip(out.dataUrl, path);
-        await persistAnnotated(out.dataUrl, out.w, out.h);
-        showToast("Saved");
-        onSaved();
-        closeTimerRef.current = window.setTimeout(onClose, 450);
+        finish("Saved", await persistAnnotated(out.dataUrl, out.w, out.h));
       }
     } catch (err) {
       showToast(String(err));
@@ -916,7 +879,7 @@ export function SnipOverlay({ capture, onClose, onSaved }: Props) {
         </div>
       </div>
 
-      <div className="pointer-events-none absolute bottom-3 right-3 z-10 rounded-md border border-white/10 bg-black/70 px-3 py-1 font-mono text-[11px] text-fg-secondary">
+      <div className="hidden min-[1200px]:block pointer-events-none absolute bottom-3 right-3 z-10 rounded-md border border-white/10 bg-black/70 px-3 py-1 font-mono text-[11px] text-fg-secondary">
         Zoom: {Math.round(zoomLevel * 100)}% · Scroll to zoom · Shift-drag to pan
       </div>
 
@@ -1033,7 +996,8 @@ export function SnipOverlay({ capture, onClose, onSaved }: Props) {
 
       {toast && (
         <div
-          className="absolute left-1/2 top-16 z-20 -translate-x-1/2 rounded-md border border-line px-4 py-1.5 text-[12px] text-accent"
+          role="status"
+          className="absolute left-1/2 top-16 z-20 w-max max-w-[min(32rem,90vw)] -translate-x-1/2 rounded-md border border-line px-4 py-1.5 text-[12px] text-accent"
           style={{ backgroundColor: "#1a1a1a" }}
         >
           {toast}
@@ -1043,27 +1007,45 @@ export function SnipOverlay({ capture, onClose, onSaved }: Props) {
   );
 }
 
+/** Whether a stroke covers what is under it, so the original must not be kept. */
+function hides(s: Stroke): boolean {
+  return s.points.length > 1 && (s.tool === "blur" || s.tool === "redact" || s.filled === true);
+}
+
+/** Draws the picture with its edits, at full size: the preview shows exactly what is saved. */
+function drawPicture(
+  canvas: HTMLCanvasElement,
+  img: HTMLImageElement,
+  width: number,
+  height: number,
+  strokes: Stroke[]
+) {
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.drawImage(img, 0, 0, width, height);
+  // Blackouts first as well, so a blur beside one can't smear hidden pixels past its edge
+  for (const s of strokes) if (s.tool === "redact") drawStroke(ctx, s);
+  for (const s of strokes) drawStroke(ctx, s);
+}
+
 function drawStroke(
   ctx: CanvasRenderingContext2D,
-  s: Stroke,
-  ox: number,
-  oy: number,
-  scale: number,
-  img: HTMLImageElement,
-  globalBlurStrength?: number
+  s: Stroke
 ) {
-  const pts = s.points.map((p) => ({ x: ox + p.x * scale, y: oy + p.y * scale }));
+  const pts = s.points;
   if (pts.length === 0) return;
 
   if (s.tool === "number" && s.number != null) {
     const p = pts[0];
-    const r = 12 * scale;
+    const r = 12;
     ctx.beginPath();
     ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
     ctx.fillStyle = s.color || "#60a5fa";
     ctx.fill();
     ctx.fillStyle = "#fff";
-    ctx.font = `bold ${Math.max(10, 12 * scale)}px sans-serif`;
+    ctx.font = "bold 12px sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(String(s.number), p.x, p.y + 0.5);
@@ -1077,8 +1059,7 @@ function drawStroke(
     const y = Math.min(a.y, b.y);
     const w = Math.abs(b.x - a.x);
     const h = Math.abs(b.y - a.y);
-    const strength = s.blurStrength ?? globalBlurStrength ?? 16;
-    drawBlurRegion(ctx, img, x, y, w, h, ox, oy, scale, strength);
+    drawBlurRegion(ctx, x, y, w, h, s.blurStrength ?? 16);
     return;
   }
 
@@ -1087,13 +1068,10 @@ function drawStroke(
     const b = s.points[s.points.length - 1];
     drawRedactRegion(
       ctx,
-      a.x,
-      a.y,
-      b.x - a.x,
-      b.y - a.y,
-      ox,
-      oy,
-      scale
+      Math.min(a.x, b.x),
+      Math.min(a.y, b.y),
+      Math.abs(b.x - a.x),
+      Math.abs(b.y - a.y)
     );
     return;
   }
@@ -1116,7 +1094,7 @@ function drawStroke(
         ctx.fill();
       } else {
         ctx.strokeStyle = s.color;
-        ctx.lineWidth = s.width * scale;
+        ctx.lineWidth = s.width;
         ctx.stroke();
       }
     } else if (s.tool === "rect") {
@@ -1125,7 +1103,7 @@ function drawStroke(
         ctx.fillRect(x, y, w, h);
       } else {
         ctx.strokeStyle = s.color;
-        ctx.lineWidth = s.width * scale;
+        ctx.lineWidth = s.width;
         ctx.strokeRect(x, y, w, h);
       }
     }
@@ -1135,14 +1113,14 @@ function drawStroke(
   if (s.tool === "arrow" && pts.length >= 2) {
     const a = pts[0];
     const b = pts[pts.length - 1];
-    drawArrow(ctx, a, b, s.width * scale, s.color);
+    drawArrow(ctx, a, b, s.width, s.color);
     return;
   }
 
   if (s.tool === "eyedropper") return;
 
   ctx.strokeStyle = s.color;
-  ctx.lineWidth = s.width * scale;
+  ctx.lineWidth = s.width;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.beginPath();

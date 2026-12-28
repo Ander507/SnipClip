@@ -654,6 +654,11 @@ pub fn ignore_own_writes<T>(write: impl FnOnce() -> T) -> T {
     out
 }
 
+/// Changes with every write to the clipboard, so equal numbers mean the same content.
+pub fn change_number() -> u32 {
+    clipboard_seq::current()
+}
+
 /// Wakes the monitor: the clipboard changed, or it has something else to do.
 static WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 

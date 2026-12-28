@@ -43,6 +43,13 @@
   - Alt+F10 is taken on the owner's PC (NVIDIA Overlay runs and uses it by default), so the default replay shortcut is now Ctrl+Shift+F10. Upgrading moves it only for people who had replay off
 - [x] 7. README corrected for Linux, network use and shortcuts
   - Pictures of the app use the default theme or OLED Black (owner's wish). `docs/vault.png` still shows V1: replace it with a real screenshot at the end
+- [x] 8. Screenshots: S3, B13, B14. `src-tauri/src/screenshot_files.rs`, `src/components/SnipOverlay.tsx`
+  - Hiding something (blur, blackout, filled shape) also replaces the file in Pictures, wipes the old picture from the library file, and replaces the screenshot on the clipboard if it is still there. Other edits leave the file alone
+  - A file changed by another program, or an old one that cannot be matched, is kept and the editor says so
+  - Blur works on the edited picture, so it cannot bring back what a blackout covered
+  - Screenshots and recordings no longer get a second library entry, and taking the same picture twice works
+  - Checked: 41 interface checks, 154 Rust tests. Not checked: the running app (clipboard and Pictures), and the Linux build after this change
+  - Known limits: Windows own clipboard history (Win+V), files under `backups`, and second entries that version 1 already made can still hold the original
 
 Known limits of step 1: folders under `backups` are never deleted automatically, and restoring an encrypted backup through the UI is covered by backend tests only.
 
