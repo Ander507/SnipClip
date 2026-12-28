@@ -294,7 +294,7 @@ impl Seen {
     /// Windows reports every change, so equal content later is a new copy. Elsewhere the same
     /// clipboard is simply read again and again.
     fn same_copy(last: Instant, now: Instant) -> bool {
-        !clipboard_seq::REPORTS_CHANGES || now.duration_since(last) < Duration::from_secs(1)
+        !clipboard_seq::reports_changes() || now.duration_since(last) < Duration::from_secs(1)
     }
 }
 
@@ -449,15 +449,6 @@ fn image_to_png_b64(img: &ImageData<'_>) -> Result<(String, String), String> {
 
 /// One clipboard open/read for both text and image payloads.
 fn read_clipboard_snapshot() -> Result<(Option<String>, Option<ImageData<'static>>), String> {
-    if crate::wayland::is_wayland() {
-        #[cfg(target_os = "linux")]
-        {
-            let text = read_clipboard_text().ok().filter(|t| !t.is_empty());
-            let image = read_clipboard_image().ok();
-            return Ok((text, image));
-        }
-    }
-
     with_clipboard_retry(|c| {
         let text = optional(c.get_text())?.filter(|t| !t.is_empty());
         let image = optional(c.get_image())?.map(|img| ImageData {
@@ -580,7 +571,9 @@ fn process_clipboard_snapshot(
 mod clipboard_seq {
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    pub const REPORTS_CHANGES: bool = true;
+    pub fn reports_changes() -> bool {
+        true
+    }
 
     static LAST_SEQ: AtomicU32 = AtomicU32::new(0);
 
@@ -614,21 +607,39 @@ mod clipboard_seq {
     }
 }
 
+/// Counts the changes the system reports. Without reports every look counts as a change.
 #[cfg(not(windows))]
 mod clipboard_seq {
-    pub const REPORTS_CHANGES: bool = false;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static CHANGES: AtomicU32 = AtomicU32::new(1);
+    static SEEN: AtomicU32 = AtomicU32::new(0);
+
+    pub fn reports_changes() -> bool {
+        super::LISTENING.load(Ordering::SeqCst)
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn count_change() {
+        CHANGES.fetch_add(1, Ordering::SeqCst);
+    }
 
     pub fn current() -> u32 {
-        0
+        CHANGES.load(Ordering::SeqCst)
     }
 
     pub fn changed() -> bool {
-        true
+        let now = current();
+        SEEN.swap(now, Ordering::SeqCst) != now || !reports_changes()
     }
 
-    pub fn acknowledge_current() {}
+    pub fn acknowledge_current() {
+        SEEN.store(current(), Ordering::SeqCst);
+    }
 
-    pub fn forget() {}
+    pub fn forget() {
+        SEEN.store(0, Ordering::SeqCst);
+    }
 }
 
 /// Run a SnipClip-originated clipboard write and mark its result as already seen.
@@ -691,7 +702,12 @@ fn read_clipboard() -> Result<Reading, String> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn clipboard_is_private() -> Result<bool, String> {
+    Ok(crate::linux::clipboard_is_private())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn clipboard_is_private() -> Result<bool, String> {
     Ok(false)
 }
@@ -786,7 +802,24 @@ fn listen_for_changes() {
     });
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn listen_for_changes() {
+    thread::spawn(|| {
+        let ended = crate::linux::watch_clipboard(
+            || LISTENING.store(true, Ordering::SeqCst),
+            || {
+                clipboard_seq::count_change();
+                wake_monitor();
+            },
+        );
+        LISTENING.store(false, Ordering::SeqCst);
+        if let Err(e) = ended {
+            eprintln!("checking the clipboard regularly instead: {e}");
+        }
+    });
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn listen_for_changes() {}
 
 pub fn start_monitor(app: AppHandle) {
@@ -863,7 +896,7 @@ pub fn start_monitor(app: AppHandle) {
             }
             failures = 0;
 
-            if !clipboard_seq::REPORTS_CHANGES {
+            if !clipboard_seq::reports_changes() {
                 wait_for_wake(poll_interval());
             }
         }
@@ -876,12 +909,6 @@ pub fn stop_monitor() {
 
 pub fn write_text_to_clipboard(text: &str) -> Result<(), String> {
     suppress_monitor(800);
-    if crate::wayland::is_wayland() {
-        #[cfg(target_os = "linux")]
-        {
-            return crate::wayland::copy_text(text);
-        }
-    }
     let owned = text.to_string();
     with_clipboard_retry(move |c| c.set_text(owned.clone()))
 }
@@ -1028,13 +1055,6 @@ pub fn write_image_to_clipboard(data_url: &str) -> Result<(), String> {
     let bytes = B64.decode(b64).map_err(|e| e.to_string())?;
 
     suppress_monitor(800);
-    if crate::wayland::is_wayland() {
-        #[cfg(target_os = "linux")]
-        {
-            return crate::wayland::copy_image_png(&bytes);
-        }
-    }
-
     let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
@@ -1046,42 +1066,6 @@ pub fn write_image_to_clipboard(data_url: &str) -> Result<(), String> {
             width: w as usize,
             height: h as usize,
             bytes: std::borrow::Cow::Owned(raw.clone()),
-        })
-    })
-}
-
-#[cfg(target_os = "linux")]
-fn read_clipboard_text() -> Result<String, String> {
-    if crate::wayland::is_wayland() {
-        #[cfg(target_os = "linux")]
-        {
-            return crate::wayland::paste_text();
-        }
-    }
-    with_clipboard_retry(|c| c.get_text())
-}
-
-#[cfg(target_os = "linux")]
-fn read_clipboard_image() -> Result<ImageData<'static>, String> {
-    if crate::wayland::is_wayland() {
-        #[cfg(target_os = "linux")]
-        {
-            let png = crate::wayland::paste_image_png()?;
-            let img = image::load_from_memory(&png).map_err(|e| e.to_string())?;
-            let rgba = img.to_rgba8();
-            let (w, h) = rgba.dimensions();
-            return Ok(ImageData {
-                width: w as usize,
-                height: h as usize,
-                bytes: std::borrow::Cow::Owned(rgba.into_raw()),
-            });
-        }
-    }
-    with_clipboard_retry(|c| {
-        c.get_image().map(|img| ImageData {
-            width: img.width,
-            height: img.height,
-            bytes: std::borrow::Cow::Owned(img.bytes.into_owned()),
         })
     })
 }

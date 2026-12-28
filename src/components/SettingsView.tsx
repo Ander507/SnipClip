@@ -56,6 +56,7 @@ import {
   getRunningApps,
   openUrl,
   replayStatus,
+  IS_WINDOWS,
 } from "../lib/api";
 import {
   ACCENTS,
@@ -196,8 +197,8 @@ function SettingsSection({
   query: string;
   children: React.ReactNode;
 }) {
-  const keywords = SETTINGS_SECTIONS.find((sec) => sec.id === id)?.keywords ?? "";
-  if (!matchesSettingsQuery(query, keywords)) return null;
+  const section = SETTINGS_SECTIONS.find((sec) => sec.id === id);
+  if (!section || !matchesSettingsQuery(query, section.keywords)) return null;
   return (
     <section id={`settings-${id}`} data-settings-section={id} className="scroll-mt-4 space-y-3">
       {children}
@@ -248,7 +249,7 @@ function SettingRow({
 
 const RowDivider = () => <div className="mx-4 h-px bg-line" />;
 
-const SETTINGS_SECTIONS = [
+const ALL_SETTINGS_SECTIONS = [
   {
     id: "appearance",
     label: "Appearance",
@@ -357,7 +358,11 @@ const SETTINGS_SECTIONS = [
   },
 ] as const;
 
-type SectionId = (typeof SETTINGS_SECTIONS)[number]["id"];
+type SectionId = (typeof ALL_SETTINGS_SECTIONS)[number]["id"];
+
+const SETTINGS_SECTIONS = ALL_SETTINGS_SECTIONS.filter(
+  ({ id }) => IS_WINDOWS || (id !== "replay" && id !== "recording")
+);
 
 const POPUP_ANCHOR_OPTIONS = [
   { value: "bottom-right", label: "Bottom right (like Win+V)" },
@@ -1564,34 +1569,38 @@ export function SettingsView({
             onCapture={() => startCapture("snip")}
             onCancel={() => cancelCapture("snip")}
           />
-          <HotkeyRow
-            label="Screen recorder"
-            hint="Default Ctrl + Shift + R — opens region picker in record mode"
-            value={draft.hotkeyRecord}
-            active={capturing === "record"}
-            error={hotkeyError?.target === "record" ? hotkeyError.message : undefined}
-            onCapture={() => startCapture("record")}
-            onCancel={() => cancelCapture("record")}
-          />
-          <div className="flex flex-wrap gap-2 px-1">
-            {RECORD_HOTKEY_PRESETS.map((preset) => (
-              <button
-                key={preset.value}
-                type="button"
-                onClick={() =>
-                  setDraft((prev) => (prev ? { ...prev, hotkeyRecord: preset.value } : prev))
-                }
-                className={clsx(
-                  "rounded-md border px-2.5 py-1 font-mono text-[11px] transition",
-                  draft.hotkeyRecord === preset.value
-                    ? "border-accent bg-accent-soft text-accent"
-                    : "border-line bg-raised text-fg-muted hover:border-line-strong hover:text-fg"
-                )}
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
+          {IS_WINDOWS && (
+            <>
+              <HotkeyRow
+                label="Screen recorder"
+                hint="Default Ctrl + Shift + R — opens region picker in record mode"
+                value={draft.hotkeyRecord}
+                active={capturing === "record"}
+                error={hotkeyError?.target === "record" ? hotkeyError.message : undefined}
+                onCapture={() => startCapture("record")}
+                onCancel={() => cancelCapture("record")}
+              />
+              <div className="flex flex-wrap gap-2 px-1">
+                {RECORD_HOTKEY_PRESETS.map((preset) => (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    onClick={() =>
+                      setDraft((prev) => (prev ? { ...prev, hotkeyRecord: preset.value } : prev))
+                    }
+                    className={clsx(
+                      "rounded-md border px-2.5 py-1 font-mono text-[11px] transition",
+                      draft.hotkeyRecord === preset.value
+                        ? "border-accent bg-accent-soft text-accent"
+                        : "border-line bg-raised text-fg-muted hover:border-line-strong hover:text-fg"
+                    )}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
           <HotkeyRow
             label="Clipboard popup (Win+V style)"
             hint="Default Ctrl + Shift + D. Opens your recent copies over any app"
@@ -2006,22 +2015,24 @@ export function SettingsView({
 
         <SettingsSection id="clipboard-extras" query={search}>
           <SectionHeading icon={Sparkles} title="Clipboard extras" />
-          <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-line bg-raised px-4 py-3">
-            <div className="min-w-0">
-              <span className="block text-[13px] text-fg-secondary">
-                Direct paste into previous app
-              </span>
-              <span className="text-[11px] text-fg-muted">
-                Off by default. When on, Enter in the clipboard popup or compact dock hides
-                SnipClip and pastes into the app you were using (Ctrl+V / type-out). Without it,
-                Enter only copies.
-              </span>
-            </div>
-            <Switch
-              checked={draft.directPasteEnabled}
-              onChange={(v) => setDraft((prev) => (prev ? { ...prev, directPasteEnabled: v } : prev))}
-            />
-          </label>
+          {IS_WINDOWS && (
+            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-line bg-raised px-4 py-3">
+              <div className="min-w-0">
+                <span className="block text-[13px] text-fg-secondary">
+                  Direct paste into previous app
+                </span>
+                <span className="text-[11px] text-fg-muted">
+                  Off by default. When on, Enter in the clipboard popup or compact dock hides
+                  SnipClip and pastes into the app you were using (Ctrl+V / type-out). Without it,
+                  Enter only copies.
+                </span>
+              </div>
+              <Switch
+                checked={draft.directPasteEnabled}
+                onChange={(v) => setDraft((prev) => (prev ? { ...prev, directPasteEnabled: v } : prev))}
+              />
+            </label>
+          )}
           <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-line bg-raised px-4 py-3">
             <div className="min-w-0">
               <span className="block text-[13px] text-fg-secondary">

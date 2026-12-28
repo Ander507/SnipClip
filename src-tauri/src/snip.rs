@@ -327,7 +327,7 @@ pub fn save_png_data_url(data_url: &str, path: &str) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|e| e.to_string())
 }
 
-/// Build a `CaptureResult` from raw PNG bytes (grim stdout on Wayland).
+/// Build a `CaptureResult` from raw PNG bytes (from the Linux desktop portal).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn capture_result_from_png_bytes(
     png_bytes: &[u8],

@@ -25,7 +25,15 @@
   - Checked in the real app: close keeps it, GIF opens in the editor, new selection stops it, crash recovery, quit
   - Not checked: Discard to the Recycle Bin in the app, AMD and Intel encoders, unplugging a headset for real, full-screen 1440p/4K load, pointer visible in the picture
   - Explorer crashed once (2026-12-28 20:27:44, `CoreMessaging.dll` 0xc000027b) during the first app test, right as a GIF stopped and the editor opened. Same crash on 23 and 25 December, before this work. Not reproduced in a second run. Cause unknown: watch for it. Ask the user before running the app on their PC
-- [ ] 4. Clipboard capture: S1, P2, P3
+- [x] 4. Clipboard capture: S1, S2, P2, P3. `src-tauri/src/clip_privacy.rs`, `clipboard.rs`
+- [x] 5. Interface bugs: U1, U2, U3, U4, P4, P5. Checked with `scripts/ui_check.py` (headless browser, fake backend)
+  - Not checked in the real app: clipboard notifications, private copies and password managers. This uses the owner's clipboard, so ask first
+- [x] Linux: builds, clipboard history on X11 and Wayland, private copies skipped, Wayland screenshots through the desktop portal, `snipclip --popup` and `--snip` for desktops without global shortcuts. `src-tauri/src/linux.rs`, `.github/workflows/check.yml`
+  - Windows only: recording, instant replay, direct paste, text recognition. Hidden on Linux
+  - Checked in WSL Ubuntu 24.04: full debug build, 132 unit tests, and the 4 Linux tests against a real X server and a private D-Bus session. 12 recording and video tests fail there because ffmpeg is not installed
+  - Not checked: the app running on a Linux desktop, real GNOME or KDE portals, the deb and AppImage packages, the new GitHub workflow (nothing is pushed)
+- [ ] 6. New look and logo: three directions, the owner chooses, then build it
+- [ ] 7. Docs: README is wrong about Linux, "Nothing leaves the machine" and `Alt+C`
 
 Known limits of step 1: folders under `backups` are never deleted automatically, and restoring an encrypted backup through the UI is covered by backend tests only.
 

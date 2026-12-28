@@ -233,14 +233,19 @@ fn build_bindings(
 }
 
 fn settings_bindings(settings: &AppSettings) -> Vec<Binding> {
-    build_bindings(
+    let mut bindings = build_bindings(
         &settings.hotkey_clipboard,
         &settings.hotkey_snip,
         &settings.hotkey_record,
         &settings.hotkey_dock,
         &settings.hotkey_palette,
         replay_hotkey_of(settings).as_deref(),
-    )
+    );
+    // these do nothing on other systems, so leave the keys to other apps
+    if !cfg!(windows) {
+        bindings.retain(|(label, _)| *label != LABEL_RECORD && *label != LABEL_REPLAY);
+    }
+    bindings
 }
 
 /// The first two bindings that resolve to the same key, as "A and B both use Alt+R".
@@ -655,7 +660,8 @@ mod tests {
 
         s.replay_enabled = true;
         let labels: Vec<_> = settings_bindings(&s).iter().map(|b| b.0).collect();
-        assert!(labels.contains(&LABEL_REPLAY));
+        assert_eq!(labels.contains(&LABEL_REPLAY), cfg!(windows));
+        assert_eq!(labels.contains(&LABEL_RECORD), cfg!(windows));
     }
 
     #[test]
@@ -670,8 +676,10 @@ mod tests {
         let mut s = AppSettings::default();
         s.replay_enabled = true;
         s.replay_hotkey = s.hotkey_record.clone();
-        let e = validate_bindings(&settings_bindings(&s)).unwrap_err();
-        assert!(e.contains("Screen recorder") && e.contains("Instant replay"), "{e}");
+        if cfg!(windows) {
+            let e = validate_bindings(&settings_bindings(&s)).unwrap_err();
+            assert!(e.contains("Screen recorder") && e.contains("Instant replay"), "{e}");
+        }
 
         // Same clash is ignored while replay is disabled.
         s.replay_enabled = false;

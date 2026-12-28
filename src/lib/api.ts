@@ -624,6 +624,9 @@ export function recorderBarReady(): Promise<RecorderBarPayload | null> {
 
 const IS_MAC = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent);
 
+/** Screen recording, instant replay, direct paste and text recognition only exist on Windows. */
+export const IS_WINDOWS = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+
 /** Compact hotkey for chips and hints — ⌃⇧S on macOS, Ctrl+Shift+S everywhere else. */
 export function formatHotkeyShort(accel: string): string {
   if (!IS_MAC) return formatHotkeyLabel(accel);

@@ -41,6 +41,7 @@ import {
   NO_PASTE_TARGET_MESSAGE,
   updateSettings,
   isOcrAvailable,
+  IS_WINDOWS,
   beginRecord,
   saveReplayClip,
 } from "./lib/api";
@@ -440,6 +441,10 @@ function App() {
     void listen<{ message?: string }>("hotkey-conflict", (event) => {
       const msg = event.payload?.message?.trim() || "A hotkey is already taken by another app";
       setStatus(`Hotkey conflict: ${msg}`, 6000, { tone: "error" });
+    }).then(keep);
+
+    void listen<{ message: string }>("screenshot-failed", (event) => {
+      setStatus(event.payload.message, 8000, { tone: "error" });
     }).then(keep);
 
     void listen<{ seconds?: number; vaultId?: number }>("replay-saved", (event) => {
@@ -1048,6 +1053,15 @@ You can restore it from the Recycle Bin.`,
     const snipKey = formatHotkeyShort(settings.hotkeySnip);
     switch (category) {
       case "videos": {
+        if (!IS_WINDOWS) {
+          return (
+            <EmptyState
+              icon={<Film size={22} />}
+              title="No clips yet"
+              body="Screen recording only works on Windows so far."
+            />
+          );
+        }
         const recordKey = formatHotkeyShort(settings.hotkeyRecord);
         const replayKey = formatHotkeyShort(settings.replayHotkey);
         return (
@@ -1376,7 +1390,7 @@ You can restore it from the Recycle Bin.`,
                       ))}
                     </div>
                   )}
-                  {!settings.compactDock && (
+                  {IS_WINDOWS && !settings.compactDock && (
                     <>
                       <button
                         type="button"
@@ -1408,7 +1422,7 @@ You can restore it from the Recycle Bin.`,
                   <p className="mt-2 text-[11px] text-fg-faint">
                     {settings.directPasteEnabled
                       ? `Pins + last 10 · ${enterHint} · Shift+Enter type · Ctrl+Enter copy`
-                      : "Pins + last 10 · Enter copy · enable Direct paste in Settings"}
+                      : `Pins + last 10 · Enter copy${IS_WINDOWS ? " · enable Direct paste in Settings" : ""}`}
                   </p>
                 ) : (
                   <div className="mt-2 flex h-5 items-center justify-between">

@@ -21,7 +21,7 @@ import {
   Redo2,
 } from "lucide-react";
 import type { AnnotateTool, CaptureResult } from "../lib/types";
-import { copyImage, copyText, runOcr, saveSnip, saveSnipToVault, updateVaultImage } from "../lib/api";
+import { IS_WINDOWS, copyImage, copyText, runOcr, saveSnip, saveSnipToVault, updateVaultImage } from "../lib/api";
 import { save } from "@tauri-apps/plugin-dialog";
 
 interface Props {
@@ -989,15 +989,17 @@ export function SnipOverlay({ capture, onClose, onSaved }: Props) {
         >
           <Copy size={13} /> Copy
         </button>
-        <button
-          type="button"
-          disabled={busy}
-          title="Copy Text (OCR)"
-          onClick={() => void handleOcr()}
-          className="flex h-9 items-center gap-1.5 rounded-md bg-hover px-3 text-[12px] font-medium text-fg-secondary transition hover:bg-muted disabled:opacity-50"
-        >
-          <ScanText size={13} /> OCR
-        </button>
+        {IS_WINDOWS && (
+          <button
+            type="button"
+            disabled={busy}
+            title="Copy Text (OCR)"
+            onClick={() => void handleOcr()}
+            className="flex h-9 items-center gap-1.5 rounded-md bg-hover px-3 text-[12px] font-medium text-fg-secondary transition hover:bg-muted disabled:opacity-50"
+          >
+            <ScanText size={13} /> OCR
+          </button>
+        )}
         <button
           type="button"
           disabled={busy}

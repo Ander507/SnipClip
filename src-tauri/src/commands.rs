@@ -589,55 +589,6 @@ pub async fn capture_region_ocr(
     })
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WaylandCaptureResult {
-    pub data_url: String,
-    pub width: u32,
-    pub height: u32,
-    pub monitor_name: String,
-    pub geometry: String,
-    pub vault_id: i64,
-    pub file_path: String,
-    pub item: ClipboardItem,
-}
-
-#[tauri::command]
-pub fn capture_region_wayland(
-    db: State<'_, Arc<Database>>,
-) -> Result<WaylandCaptureResult, String> {
-    let (capture, png_bytes, geometry) = crate::wayland::capture_region_wayland()?;
-    let preview = build_thumb_preview(&capture.data_url)
-        .unwrap_or_else(|_| format!("{}×{} snip", capture.width, capture.height));
-    let meta = screenshot_meta(capture.width, capture.height);
-    let item = db
-        .insert_with_meta("screenshot", &capture.data_url, &preview, &meta)
-        .map(|item| item.for_event())?;
-
-    let file_path = {
-        #[cfg(target_os = "linux")]
-        {
-            crate::wayland::save_png_to_pictures(&png_bytes)?
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = png_bytes;
-            String::new()
-        }
-    };
-
-    Ok(WaylandCaptureResult {
-        data_url: capture.data_url,
-        width: capture.width,
-        height: capture.height,
-        monitor_name: capture.monitor_name,
-        geometry,
-        vault_id: item.id,
-        file_path,
-        item,
-    })
-}
-
 #[tauri::command]
 pub fn save_snip(data_url: String, path: String) -> Result<(), String> {
     snip::save_png_data_url(&data_url, &path)
@@ -771,7 +722,86 @@ pub fn begin_snip(app: AppHandle, mode: Option<String>) -> Result<(), String> {
     }
     // Recover from a stuck overlay before starting again
     let _ = end_snip_session(&app, false);
-    show_snipper_overlay(&app, overlay_mode(mode))
+    open_snipper(&app, overlay_mode(mode))
+}
+
+fn open_snipper(app: &AppHandle, mode: &str) -> Result<(), String> {
+    #[cfg(not(windows))]
+    if mode == "record" {
+        return Err("Screen recording only works on Windows so far".into());
+    }
+    #[cfg(target_os = "linux")]
+    if crate::linux::is_wayland() {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = snip_through_portal(&app) {
+                let _ = app.emit("screenshot-failed", &serde_json::json!({ "message": e }));
+            }
+        });
+        return Ok(());
+    }
+    show_snipper_overlay(app, mode)
+}
+
+/// Wayland lets no app see the screen, so the desktop's own area picker takes the picture.
+#[cfg(target_os = "linux")]
+fn snip_through_portal(app: &AppHandle) -> Result<(), String> {
+    let Some(path) = crate::linux::portal_screenshot()? else {
+        return Ok(());
+    };
+    let png = std::fs::read(&path).map_err(|e| format!("could not read the screenshot: {e}"))?;
+    let shot = snip::capture_result_from_png_bytes(&png, "desktop")?;
+    // the desktop already saved the picture, so its file stays where it put it
+    finalize_screenshot(app.clone(), app.state(), shot.data_url, shot.width, shot.height)?;
+    Ok(())
+}
+
+/// What a second start of SnipClip asks the running one to do. Desktops without global
+/// shortcuts for apps (Wayland) can bind these commands to keys instead.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Action {
+    Show,
+    Popup,
+    Snip,
+}
+
+impl Action {
+    pub fn from_args(args: &[String]) -> Self {
+        args.iter()
+            .find_map(|arg| match arg.as_str() {
+                "--popup" => Some(Self::Popup),
+                "--snip" => Some(Self::Snip),
+                _ => None,
+            })
+            .unwrap_or(Self::Show)
+    }
+}
+
+pub fn run_action(app: &AppHandle, action: Action) {
+    let done = match action {
+        Action::Show => show_main_window(app.clone()),
+        Action::Popup => crate::command_palette::toggle_command_palette(app),
+        Action::Snip => begin_snip(app.clone(), None),
+    };
+    if let Err(e) = done {
+        eprintln!("{action:?} failed: {e}");
+    }
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::Action;
+
+    #[test]
+    fn a_second_start_can_open_the_popup_or_snip() {
+        let action = |args: &[&str]| {
+            Action::from_args(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+        };
+        assert_eq!(action(&["snipclip"]), Action::Show);
+        assert_eq!(action(&["snipclip", "--popup"]), Action::Popup);
+        assert_eq!(action(&["snipclip", "--snip"]), Action::Snip);
+        assert_eq!(action(&["snipclip", "--unknown"]), Action::Show);
+    }
 }
 
 fn overlay_mode(mode: Option<String>) -> &'static str {
@@ -800,7 +830,7 @@ pub fn delayed_snip(app: AppHandle, delay_ms: u32) -> Result<(), String> {
         std::thread::sleep(std::time::Duration::from_millis(delay as u64));
         let inner = app_handle.clone();
         let _ = app_handle.run_on_main_thread(move || {
-            let _ = show_snipper_overlay(&inner, "snip");
+            let _ = open_snipper(&inner, "snip");
         });
     });
     Ok(())

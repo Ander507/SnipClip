@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 
 import {
   captureRegionOcr,
+  IS_WINDOWS,
   captureScreenRegion,
   closeSnipper,
   showRecorderBar,
@@ -233,7 +234,7 @@ export function SnipSelector({
       await new Promise<void>((r) => requestAnimationFrame(() => r()));
 
       // Hold Shift while releasing to OCR the region straight to the clipboard
-      if (e?.shiftKey) {
+      if (IS_WINDOWS && e?.shiftKey) {
         const result = await captureRegionOcr(physX, physY, physW, physH);
         setArmed(false);
         setError(
@@ -316,30 +317,32 @@ export function SnipSelector({
           onMouseDown={(e) => e.stopPropagation()}
           onMouseUp={(e) => e.stopPropagation()}
         >
-          <div className="flex rounded-lg border border-white/15 bg-black/55 p-0.5 text-[11px] text-white/80">
-            <button
-              type="button"
-              className={`rounded-md px-3 py-1 transition ${
-                mode === "snip" ? "bg-accent/25 text-accent" : "hover:bg-white/10"
-              }`}
-              onClick={() => setMode("snip")}
-            >
-              Snip
-            </button>
-            <button
-              type="button"
-              className={`rounded-md px-3 py-1 transition ${
-                mode === "record" ? "bg-red-500/25 text-red-300" : "hover:bg-white/10"
-              }`}
-              onClick={() => setMode("record")}
-            >
-              Record
-            </button>
-          </div>
+          {IS_WINDOWS && (
+            <div className="flex rounded-lg border border-white/15 bg-black/55 p-0.5 text-[11px] text-white/80">
+              <button
+                type="button"
+                className={`rounded-md px-3 py-1 transition ${
+                  mode === "snip" ? "bg-accent/25 text-accent" : "hover:bg-white/10"
+                }`}
+                onClick={() => setMode("snip")}
+              >
+                Snip
+              </button>
+              <button
+                type="button"
+                className={`rounded-md px-3 py-1 transition ${
+                  mode === "record" ? "bg-red-500/25 text-red-300" : "hover:bg-white/10"
+                }`}
+                onClick={() => setMode("record")}
+              >
+                Record
+              </button>
+            </div>
+          )}
           <div className="rounded-md border border-white/10 bg-black/50 px-4 py-2 text-[12px] text-white/90">
             {mode === "record"
               ? "Drag a region to record · Esc to cancel"
-              : "Drag to snip · Hold Shift to OCR text · Esc to cancel"}
+              : `Drag to snip${IS_WINDOWS ? " · Hold Shift to OCR text" : ""} · Esc to cancel`}
           </div>
         </div>
       )}

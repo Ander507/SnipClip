@@ -8,6 +8,8 @@ mod commands;
 mod db;
 mod hotkeys;
 mod klipy;
+#[cfg(target_os = "linux")]
+mod linux;
 mod math;
 mod ocr;
 mod password;
@@ -29,7 +31,6 @@ mod translate;
 mod vault;
 mod video_edit;
 mod video_editor_window;
-mod wayland;
 
 use db::Database;
 use hotkeys::HotkeyState;
@@ -73,8 +74,8 @@ fn claim_library(app_data: &std::path::Path) -> backup::LibraryLock {
 pub fn run() {
     tauri::Builder::default()
         // Must stay the first plugin: a second launch shows the running app and quits.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            let _ = commands::show_main_window(app.clone());
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            commands::run_action(app, commands::Action::from_args(&args));
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -108,7 +109,6 @@ pub fn run() {
             commands::capture_screen,
             commands::capture_screen_region,
             commands::capture_region_ocr,
-            commands::capture_region_wayland,
             commands::save_snip,
             commands::copy_image,
             commands::save_snip_to_vault,

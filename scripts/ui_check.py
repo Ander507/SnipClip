@@ -88,8 +88,8 @@ with sync_playwright() as p:
     except Exception:
         browser = p.chromium.launch(channel="msedge")
 
-    def open_page(query=""):
-        page = browser.new_page(viewport={"width": 1000, "height": 700})
+    def open_page(query="", **options):
+        page = browser.new_page(viewport={"width": 1000, "height": 700}, **options)
         page.on("pageerror", lambda e: print("      page error:", str(e)[:200]))
         page.add_init_script(FAKE)
         page.goto(URL + query)
@@ -165,6 +165,24 @@ with sync_playwright() as p:
     selected = page.locator('[role=option][aria-selected=true]').first
     check("library: a finished translation keeps the selection",
           selected.count() > 0 and "clip 3" in selected.inner_text(), selected.inner_text().splitlines()[0] if selected.count() else "none")
+    page.close()
+
+    # Recording, replay and direct paste only work on Windows
+    for system, agent in [("Windows", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"), ("Linux", "Mozilla/5.0 (X11; Linux x86_64)")]:
+        page = open_page(user_agent=agent)
+        shown = [page.get_by_title("Record a clip").count() > 0]
+        page.get_by_role("button", name="Settings").first.click()
+        page.wait_for_timeout(400)
+        shown += [page.locator(f"#settings-{s}").count() > 0 for s in ("replay", "recording")]
+        shown += [page.get_by_text(t, exact=True).count() > 0 for t in ("Screen recorder", "Direct paste into previous app")]
+        check(f"{system}: Windows-only features are {'shown' if system == 'Windows' else 'hidden'}", shown == [system == "Windows"] * 5, shown)
+        page.close()
+
+    # Wayland takes screenshots outside the app, so a failure has to be told
+    page = open_page()
+    page.evaluate("""fake.emit("screenshot-failed", { message: "It needs xdg-desktop-portal" })""")
+    page.wait_for_timeout(200)
+    check("library: a failed screenshot is reported", page.get_by_text("It needs xdg-desktop-portal").count() > 0)
     page.close()
     browser.close()
 

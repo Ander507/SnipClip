@@ -4643,7 +4643,10 @@ dependencies = [
  "uuid",
  "wasapi",
  "windows 0.62.2",
+ "wl-clipboard-rs",
+ "x11rb",
  "xcap",
+ "zbus",
 ]
 
 [[package]]
