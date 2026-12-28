@@ -1,5 +1,6 @@
 mod apps;
 mod backup;
+mod child_job;
 mod clipboard;
 mod command_palette;
 mod commands;
@@ -10,6 +11,7 @@ mod math;
 mod ocr;
 mod password;
 mod paste;
+mod raw_mkv;
 mod recorder_bar;
 mod recording;
 mod replay;
@@ -147,7 +149,7 @@ pub fn run() {
             commands::delete_item_file,
             commands::save_replay_clip,
             commands::pause_region_recording,
-            commands::finalize_recording,
+            commands::video_editor_source,
             commands::process_video_clip,
             commands::save_processed_recording,
             commands::discard_recording,
@@ -222,9 +224,14 @@ pub fn run() {
             }
 
             let db_for_clear = database.clone();
+            let app_for_recovery = app.handle().clone();
             std::thread::spawn(move || {
                 if let Err(e) = db_for_clear.check_and_run_auto_clear() {
                     eprintln!("auto-clear skipped: {e}");
+                }
+                // a locked library does this once it is unlocked
+                if !at_rest_locked {
+                    commands::recover_recordings(&app_for_recovery);
                 }
             });
 
@@ -235,6 +242,8 @@ pub fn run() {
                 if settings.replay_enabled {
                     let replay_settings = settings.clone();
                     std::thread::spawn(move || replay::apply_settings(&replay_settings));
+                } else {
+                    std::thread::spawn(replay::clear_leftovers);
                 }
                 app.manage(Arc::new(HotkeyState::from_settings(&settings)));
                 // Plugin install + register_all off the blocking path so a hotkey failure cannot kill startup
@@ -360,8 +369,15 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_, event| {
+        .run(|app, event| {
             if let RunEvent::Exit = event {
+                if recording::is_active() {
+                    let saved = recording::stop_region_recording()
+                        .and_then(|done| commands::add_recording(app, &done.path));
+                    if let Err(e) = saved {
+                        eprintln!("recording not finished on exit: {e}");
+                    }
+                }
                 replay::stop();
             }
         });

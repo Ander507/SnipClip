@@ -21,6 +21,7 @@ export function normalizeAppSettings(s: AppSettings): AppSettings {
     themeBackdrop: normalizeBackdrop(s.themeBackdrop),
     snipDelayEnabled: s.snipDelayEnabled ?? false,
     snipDelayMs: s.snipDelayMs ?? 3000,
+    recordCursor: s.recordCursor ?? true,
     sidebarTabs: s.sidebarTabs ?? DEFAULT_SETTINGS.sidebarTabs,
     autoTranslateEnabled: s.autoTranslateEnabled ?? false,
     autoTranslateTargetLang: s.autoTranslateTargetLang ?? "en",

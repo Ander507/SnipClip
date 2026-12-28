@@ -179,6 +179,9 @@ pub struct AppSettings {
     /// When true, the snip button waits before opening the overlay (stealth capture).
     #[serde(default)]
     pub snip_delay_enabled: bool,
+    /// Show the mouse pointer in screen recordings.
+    #[serde(default = "default_true")]
+    pub record_cursor: bool,
     /// Milliseconds to wait before snip overlay (e.g. 3000).
     #[serde(default = "default_snip_delay_ms")]
     pub snip_delay_ms: u32,
@@ -435,6 +438,7 @@ impl Default for AppSettings {
             theme_background_image: None,
             ignore_list: Vec::new(),
             snip_delay_enabled: false,
+            record_cursor: true,
             snip_delay_ms: default_snip_delay_ms(),
             sidebar_tabs: default_sidebar_tabs(),
             auto_translate_enabled: false,
@@ -1037,6 +1041,10 @@ impl Database {
             .get_setting("snip_delay_enabled")?
             .map(|v| v == "1")
             .unwrap_or(false);
+        let record_cursor = self
+            .get_setting("record_cursor")?
+            .map(|v| v == "1")
+            .unwrap_or(true);
         let snip_delay_ms = self
             .get_setting("snip_delay_ms")?
             .and_then(|v| v.parse::<u32>().ok())
@@ -1118,6 +1126,7 @@ impl Database {
             theme_background_image,
             ignore_list,
             snip_delay_enabled,
+            record_cursor,
             snip_delay_ms,
             sidebar_tabs,
             auto_translate_enabled,
@@ -1221,6 +1230,7 @@ impl Database {
         let ignore = normalize_ignore_list(settings.ignore_list.clone());
         let ignore_json = serde_json::to_string(&ignore).unwrap_or_else(|_| "[]".to_string());
         self.set_setting("ignore_list", &ignore_json)?;
+        self.set_setting("record_cursor", if settings.record_cursor { "1" } else { "0" })?;
         self.set_setting(
             "snip_delay_enabled",
             if settings.snip_delay_enabled {

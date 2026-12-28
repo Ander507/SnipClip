@@ -23,7 +23,7 @@ interface Props {
   region: RecordRegion;
   initialFormat?: RecordFormat;
   fps?: number;
-  onStopped: (filePath: string, format: RecordFormat, width: number, height: number) => void;
+  onStopped: () => void;
   onError: (message: string) => void;
 }
 
@@ -122,19 +122,20 @@ export function RecordControls({
   async function handleStop() {
     if (busy || !recording) return;
     setBusy(true);
-    setStatus("Finalizing…");
+    setStatus("Saving…");
     if (tickRef.current) {
       window.clearInterval(tickRef.current);
       tickRef.current = undefined;
     }
     try {
-      const path = await stopRegionRecording();
+      // saves it to the library and opens the editor, which also shows any note
+      await stopRegionRecording();
       setStatus(null);
       setRecording(false);
       setPaused(false);
       setElapsed(0);
       await hideRecorderBar();
-      onStopped(path, format, safeRegion.physW, safeRegion.physH);
+      onStopped();
     } catch (err) {
       const message = String(err);
       setStatus(null);

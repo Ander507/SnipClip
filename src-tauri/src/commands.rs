@@ -764,6 +764,11 @@ pub fn end_snip_session(app: &AppHandle, restore_main: bool) -> Result<(), Strin
 /// Instant show/focus of the preloaded translucent snipper — covers all monitors.
 #[tauri::command]
 pub fn begin_snip(app: AppHandle, mode: Option<String>) -> Result<(), String> {
+    // the record hotkey starts and stops
+    if overlay_mode(mode.clone()) == "record" && crate::recording::is_active() {
+        request_recorder_stop(&app);
+        return Ok(());
+    }
     // Recover from a stuck overlay before starting again
     let _ = end_snip_session(&app, false);
     show_snipper_overlay(&app, overlay_mode(mode))
@@ -1247,6 +1252,7 @@ pub async fn unlock_vault(
         if let Err(e) = db.check_and_run_auto_clear() {
             eprintln!("auto-clear skipped: {e}");
         }
+        recover_recordings(&app);
         Ok(())
     })
     .await
@@ -1316,6 +1322,7 @@ pub fn close_screenshot_popup(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn start_region_recording(
     app: AppHandle,
+    db: State<'_, Arc<Database>>,
     x: i32,
     y: i32,
     width: i32,
@@ -1324,21 +1331,33 @@ pub async fn start_region_recording(
     format: String,
     system_audio: Option<bool>,
 ) -> Result<(), String> {
+    let cursor = db.get_settings().map(|s| s.record_cursor).unwrap_or(true);
     // Off the main thread: the 150 ms DWM settle + ffmpeg spawn used to freeze the UI.
-    tauri::async_runtime::spawn_blocking(move || {
+    blocking(move || {
         prepare_desktop_capture(&app);
         crate::recording::start_region_recording(
-            x,
-            y,
-            width.max(0) as u32,
-            height.max(0) as u32,
-            fps,
-            format,
-            system_audio.unwrap_or(false),
+            crate::recording::Region {
+                x,
+                y,
+                width: width.max(0) as u32,
+                height: height.max(0) as u32,
+            },
+            crate::recording::Options {
+                fps,
+                format,
+                system_audio: system_audio.unwrap_or(false),
+                cursor,
+            },
+            // the bar then runs its normal stop flow, which shows what happened
+            move || request_recorder_stop(&app),
         )
     })
     .await
-    .map_err(|e| e.to_string())?
+}
+
+/// Asks the recorder bar to stop, exactly as its own button does.
+pub fn request_recorder_stop(app: &AppHandle) {
+    let _ = app.emit("recorder-request-stop", ());
 }
 
 #[tauri::command]
@@ -1346,11 +1365,81 @@ pub fn pause_region_recording() -> Result<bool, String> {
     crate::recording::pause_region_recording()
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoppedRecording {
+    pub file_path: String,
+    /// Why it ended early, or what is missing.
+    pub note: Option<String>,
+}
+
+/// Stops the recording, puts it in the library and opens it in the editor. It is saved before
+/// the editor opens, so nothing done or not done there can lose it.
 #[tauri::command]
-pub async fn stop_region_recording() -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(crate::recording::stop_region_recording)
-        .await
-        .map_err(|e| e.to_string())?
+pub async fn stop_region_recording(app: AppHandle) -> Result<StoppedRecording, String> {
+    blocking(move || {
+        let done = crate::recording::stop_region_recording()?;
+        let mut note = done.note.clone();
+        let vault_id = match add_recording(&app, &done.path) {
+            Ok(item) => Some(item.id),
+            Err(e) => {
+                note = Some(format!(
+                    "The recording is in {}, but could not be added to the library: {e}",
+                    done.path.display()
+                ));
+                None
+            }
+        };
+        let file_path = done.path.to_string_lossy().into_owned();
+        let size = crate::recording::ffmpeg_binary()
+            .and_then(|f| crate::video_edit::media_info(&f, &done.path));
+        let (width, height) = size.map(|i| (i.width, i.height)).unwrap_or((1280, 720));
+        crate::video_editor_window::show_video_editor(
+            &app,
+            crate::video_edit::VideoEditorPayload {
+                file_path: file_path.clone(),
+                width,
+                height,
+                vault_id,
+                is_draft: true,
+                note: note.clone(),
+            },
+        )?;
+        let _ = hide_main_window(app);
+        Ok(StoppedRecording { file_path, note })
+    })
+    .await
+}
+
+/// Adds a finished recording file to the library.
+pub fn add_recording(app: &AppHandle, path: &std::path::Path) -> Result<ClipboardItem, String> {
+    let kind = match path.extension().and_then(|e| e.to_str()) {
+        Some(e) if e.eq_ignore_ascii_case("gif") => "gif",
+        _ => "video",
+    };
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("recording");
+    let item = app
+        .state::<Arc<Database>>()
+        .insert(kind, &path.to_string_lossy(), &format!("{kind}: {name}"))?
+        .for_event();
+    let _ = app.emit("clipboard-item", &item);
+    Ok(item)
+}
+
+/// Finishes recordings that were cut off by a crash or shutdown. Needs an open library.
+pub fn recover_recordings(app: &AppHandle) {
+    if let Ok(dir) = crate::recording::recordings_dir() {
+        crate::video_edit::clear_previews(&dir);
+    }
+    let found = crate::recording::recover_interrupted();
+    for recording in &found {
+        if let Err(e) = add_recording(app, &recording.path) {
+            eprintln!("recovered recording not added: {e}");
+        }
+    }
+    if !found.is_empty() {
+        let _ = app.emit("recordings-recovered", found.len());
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -1363,40 +1452,22 @@ pub struct FinalizeRecordingResult {
     pub item: ClipboardItem,
 }
 
+/// What the editor plays: the file itself, or a video copy when it is a GIF.
 #[tauri::command]
-pub fn finalize_recording(
-    app: AppHandle,
-    db: State<'_, Arc<Database>>,
-    file_path: String,
-    format: String,
-    width: u32,
-    height: u32,
-) -> Result<FinalizeRecordingResult, String> {
-    let _ = db;
-    let _ = format;
-    // Open the in-app editor instead of auto-saving the raw capture
-    crate::video_editor_window::show_video_editor(
-        &app,
-        crate::video_edit::VideoEditorPayload {
-            file_path: file_path.clone(),
-            width,
-            height,
-            vault_id: None,
-            is_draft: true,
-        },
-    )?;
-    let _ = hide_main_window(app);
-
-    Ok(FinalizeRecordingResult {
-        vault_id: 0,
-        file_path,
-        width,
-        height,
-        item: ClipboardItem {
-            content_type: "video".into(),
-            ..Default::default()
-        },
+pub async fn video_editor_source(path: String) -> Result<String, String> {
+    blocking(move || {
+        let file = std::path::Path::new(&path);
+        if !file.is_file() {
+            return Err("The file is no longer there. It may have been moved or deleted.".into());
+        }
+        if !path.to_ascii_lowercase().ends_with(".gif") {
+            return Ok(path);
+        }
+        let dir = crate::recording::recordings_dir()?;
+        let ffmpeg = crate::recording::ffmpeg_binary()?;
+        crate::video_edit::gif_preview(&ffmpeg, file, &dir).map(|p| p.to_string_lossy().into_owned())
     })
+    .await
 }
 
 #[tauri::command]
@@ -1455,9 +1526,10 @@ pub fn save_processed_recording(
     // CF_HDROP so Discord / Explorer / Slack paste the real .mp4/.gif file, not a path string
     clipboard::write_files_to_clipboard(&[std::path::PathBuf::from(&file_path)])?;
 
-    if let Some(raw) = discard_input {
-        if raw != file_path {
-            let _ = crate::video_edit::delete_recording_file(&raw);
+    if let Some(raw) = discard_input.filter(|raw| *raw != file_path) {
+        // the untouched original stays recoverable
+        if let Err(e) = move_to_recycle_bin(std::path::Path::new(&raw)) {
+            eprintln!("original recording kept: {e}");
         }
     }
 
@@ -1485,18 +1557,27 @@ pub fn save_processed_recording(
     })
 }
 
+/// Moves the clip to the Recycle Bin and removes it from the library.
 #[tauri::command]
-pub fn discard_recording(
+pub async fn discard_recording(
     app: AppHandle,
     db: State<'_, Arc<Database>>,
     file_path: String,
     vault_id: Option<i64>,
 ) -> Result<(), String> {
-    let _ = crate::video_edit::delete_recording_file(&file_path);
-    if let Some(id) = vault_id.filter(|id| *id > 0) {
-        let _ = db.delete(id);
-    }
-    crate::video_editor_window::hide_video_editor(&app)
+    let db = db.inner().clone();
+    blocking(move || {
+        let file = std::path::Path::new(&file_path);
+        if file.is_file() {
+            move_to_recycle_bin(file)?;
+        }
+        if let Some(id) = vault_id.filter(|id| *id > 0) {
+            db.delete(id)?;
+            let _ = app.emit("library-changed", ());
+        }
+        crate::video_editor_window::hide_video_editor(&app)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1514,7 +1595,8 @@ pub fn open_video_editor(
             width: width.unwrap_or(1280),
             height: height.unwrap_or(720),
             vault_id,
-            is_draft: vault_id.is_none(),
+            is_draft: false,
+            note: None,
         },
     )
 }
@@ -1538,6 +1620,13 @@ pub async fn show_recorder_bar(
     format: Option<String>,
     fps: Option<u32>,
 ) -> Result<(), String> {
+    // A new selection used to replace the bar, leaving the running recording without a Stop
+    // button. Choosing one now means "I am done with this recording".
+    if crate::recording::is_active() {
+        crate::screenshot_popup::park_all_snipper_windows(&app);
+        request_recorder_stop(&app);
+        return Ok(());
+    }
     crate::recorder_bar::show_recorder_bar(
         &app,
         screen_x,

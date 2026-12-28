@@ -25,7 +25,6 @@ use crate::recording::{ffmpeg_binary, ffmpeg_command, recordings_dir, spawn_stde
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,8 +39,6 @@ const SEGMENT_SECONDS: u32 = 1;
 const KEEP_MARGIN: u64 = 4;
 /// Restart ffmpeg this often (fresh T0). Must stay far below the ~26.5 h 33-bit PTS wrap.
 const ROTATE_AFTER: Duration = Duration::from_secs(6 * 60 * 60);
-const SAMPLE_RATE: u64 = 48_000;
-const FRAME_BYTES: usize = 8; // f32 stereo
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReplayConfig {
@@ -198,6 +195,16 @@ pub fn status() -> ReplayStatus {
             s
         }
         None => ReplayStatus::default(),
+    }
+}
+
+/// Removes footage a crash left behind. Minutes of screen contents stayed on disk until replay
+/// was next switched on. Only for when replay is off; [`start`] does the same itself.
+pub fn clear_leftovers() {
+    let guard = REPLAY.lock();
+    if guard.is_none() {
+        clear_segments(&replay_dir());
+        let _ = fs::remove_dir_all(replay_dir().join(SAVE_TMP_DIR));
     }
 }
 
@@ -684,6 +691,7 @@ fn spawn_run(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("ffmpeg failed to start: {e}"))?;
+    crate::child_job::adopt(&child);
     let stderr = child.stderr.take().map(spawn_stderr_drain);
 
     let audio_stop = Arc::new(AtomicBool::new(false));
@@ -707,146 +715,18 @@ fn spawn_run(
 
 // ---------------------------------------------------------------- audio
 
-/// Feeds ffmpeg a continuous 48 kHz stereo f32 stream locked to the wall clock since `t0_us`
-/// (unix µs — the same clock ffmpeg's `RTCTIME` uses for the video, so they can't drift).
-/// Loopback delivers nothing while the system is silent, so gaps are zero-filled; if the
-/// device fails (unplugged, default changed) we keep writing silence and retry.
+/// Feeds ffmpeg sound locked to the wall clock since `t0_us` (unix µs, the same clock ffmpeg's
+/// `RTCTIME` uses for the video, so they can't drift).
 fn audio_pump(mut stdin: ChildStdin, t0_us: u128, stop: Arc<AtomicBool>) {
-    let mut written: u64 = 0; // frames
-    let mut source = AudioSource::open();
-    let mut last_retry = Instant::now();
-    let mut buf: Vec<u8> = Vec::new();
-
-    while !stop.load(Ordering::SeqCst) {
+    let elapsed = || {
         let now_us = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_micros())
             .unwrap_or(t0_us);
-        let expected = (now_us.saturating_sub(t0_us) as u64) * SAMPLE_RATE / 1_000_000;
-
-        buf.clear();
-        if let Some(src) = source.as_mut() {
-            if src.read(&mut buf).is_err() {
-                source = None;
-                last_retry = Instant::now();
-            }
-        } else if last_retry.elapsed() >= Duration::from_secs(2) {
-            last_retry = Instant::now();
-            source = AudioSource::open();
-        }
-
-        let mut got = (buf.len() / FRAME_BYTES) as u64;
-        // Far ahead of the clock (device clock drift) → drop the excess.
-        let ceiling = expected + SAMPLE_RATE / 10;
-        if written + got > ceiling {
-            let keep = ceiling.saturating_sub(written);
-            buf.truncate((keep as usize) * FRAME_BYTES);
-            got = keep;
-        }
-        // Behind the clock with nothing (or too little) arriving → pad silence, leaving
-        // ~20 ms of slack for packets that are merely late.
-        let floor = expected.saturating_sub(SAMPLE_RATE / 50);
-        let pad = if written + got + SAMPLE_RATE * 3 / 100 < expected {
-            floor.saturating_sub(written + got)
-        } else {
-            0
-        };
-
-        if pad > 0 {
-            let zeros = vec![0u8; pad as usize * FRAME_BYTES];
-            if stdin.write_all(&zeros).is_err() {
-                return;
-            }
-            written += pad;
-        }
-        if got > 0 {
-            if stdin.write_all(&buf).is_err() {
-                return;
-            }
-            written += got;
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-}
-
-#[cfg(windows)]
-struct AudioSource {
-    client: wasapi::AudioClient,
-    capture: wasapi::AudioCaptureClient,
-}
-
-#[cfg(windows)]
-impl AudioSource {
-    fn open() -> Option<Self> {
-        use wasapi::{initialize_mta, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
-        let r = (|| -> Result<Self, String> {
-            let _ = initialize_mta();
-            let enumerator = DeviceEnumerator::new().map_err(|e| e.to_string())?;
-            let device = enumerator
-                .get_default_device(&Direction::Render)
-                .map_err(|e| e.to_string())?;
-            let mut client = device.get_iaudioclient().map_err(|e| e.to_string())?;
-            let format = WaveFormat::new(32, 32, &SampleType::Float, 48_000, 2, None);
-            let (_, min_period) = client.get_device_period().map_err(|e| e.to_string())?;
-            client
-                .initialize_client(
-                    &format,
-                    &Direction::Capture,
-                    &StreamMode::PollingShared {
-                        autoconvert: true,
-                        buffer_duration_hns: min_period.max(200_000),
-                    },
-                )
-                .map_err(|e| e.to_string())?;
-            let capture = client.get_audiocaptureclient().map_err(|e| e.to_string())?;
-            client.start_stream().map_err(|e| e.to_string())?;
-            Ok(Self { client, capture })
-        })();
-        match r {
-            Ok(s) => Some(s),
-            Err(e) => {
-                eprintln!("replay audio unavailable: {e}");
-                None
-            }
-        }
-    }
-
-    fn read(&mut self, out: &mut Vec<u8>) -> Result<(), String> {
-        let mut deque = std::collections::VecDeque::new();
-        while self
-            .capture
-            .get_next_packet_size()
-            .map_err(|e| e.to_string())?
-            .unwrap_or(0)
-            > 0
-        {
-            self.capture
-                .read_from_device_to_deque(&mut deque)
-                .map_err(|e| e.to_string())?;
-        }
-        out.extend(deque);
-        Ok(())
-    }
-}
-
-#[cfg(windows)]
-impl Drop for AudioSource {
-    fn drop(&mut self) {
-        let _ = self.client.stop_stream();
-    }
-}
-
-#[cfg(not(windows))]
-struct AudioSource;
-
-#[cfg(not(windows))]
-impl AudioSource {
-    fn open() -> Option<Self> {
-        None
-    }
-    fn read(&mut self, _out: &mut Vec<u8>) -> Result<(), String> {
-        Ok(())
-    }
+        Some(Duration::from_micros(now_us.saturating_sub(t0_us) as u64))
+    };
+    // an error only means ffmpeg went away, which the supervisor handles
+    let _ = crate::system_audio::pump(&mut stdin, elapsed, &stop, crate::system_audio::AudioSource::open);
 }
 
 // ---------------------------------------------------------------- segments
@@ -1109,31 +989,15 @@ pub fn save_clip() -> Result<SavedClip, String> {
         ];
         finish(run_ffmpeg(&ffmpeg, &tmp, &args))?;
     }
-    let (width, height) = probe_dimensions(&ffmpeg, &output).unwrap_or((0, 0));
+    let (width, height) = crate::video_edit::media_info(&ffmpeg, &output)
+        .map(|i| (i.width, i.height))
+        .unwrap_or((0, 0));
     Ok(SavedClip {
         path: output,
         width,
         height,
         seconds: total as u32 * SEGMENT_SECONDS,
     })
-}
-
-/// Reads "1920x1080" from `ffmpeg -i` stream info.
-fn probe_dimensions(ffmpeg: &Path, file: &Path) -> Option<(u32, u32)> {
-    let out = ffmpeg_command(ffmpeg)
-        .args(["-hide_banner", "-nostdin", "-i"])
-        .arg(file)
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stderr);
-    let line = text.lines().find(|l| l.contains("Video:"))?;
-    line.split([',', ' '])
-        .filter_map(|tok| {
-            let (w, h) = tok.split_once('x')?;
-            Some((w.parse().ok()?, h.parse().ok()?))
-        })
-        .find(|(w, h): &(u32, u32)| *w > 0 && *h > 0)
 }
 
 #[cfg(test)]

@@ -1,14 +1,27 @@
+//! Screen region recording (MP4 with sound, or GIF).
+//!
+//! One clock, which stops while paused, decides when each picture is taken and how much sound
+//! has been written. Pictures travel to ffmpeg with their capture time attached, so a computer
+//! that cannot keep up skips pictures instead of making the video shorter.
+//!
+//! Everything is written into a working folder (`_working` next to the finished recordings) in
+//! formats that stay readable when cut off at any point. Stopping turns that folder into the
+//! final file; after a crash, [`recover`] does the same at the next start. An error during a
+//! recording therefore ends it early but never throws away what was already recorded.
+
 use gif::{DisposalMethod, Encoder, Frame, Repeat};
 use image::RgbaImage;
 use parking_lot::Mutex;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+use crate::raw_mkv::RawMkv;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -28,6 +41,17 @@ pub(crate) fn ffmpeg_command(ffmpeg: impl AsRef<Path>) -> Command {
     cmd
 }
 
+/// `Command::output` for a helper that must not outlive SnipClip.
+pub(crate) fn run_helper(cmd: &mut Command) -> std::io::Result<Output> {
+    let child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    crate::child_job::adopt(&child);
+    child.wait_with_output()
+}
+
 fn map_encoder_io_error(error: std::io::Error) -> String {
     // Windows ERROR_BROKEN_PIPE (109) — usually the user closed the ffmpeg window.
     let raw = error.raw_os_error();
@@ -36,15 +60,19 @@ fn map_encoder_io_error(error: std::io::Error) -> String {
         || text.contains("os error 109")
         || text.to_ascii_lowercase().contains("broken pipe")
     {
-        return "Recording stopped because the encoder closed. Use Stop in SnipClip — don't close ffmpeg.".into();
+        return "the video encoder closed".into();
     }
     text
 }
 
-const MAX_FRAMES: usize = 450;
+/// A GIF grows by megabytes per second and has no sound, so long ones are a mistake.
+const MAX_GIF_SECONDS: u32 = 30;
 const MAX_EDGE: u32 = 1280;
+/// The screen cannot be read while it is locked or a Windows permission prompt is up. The last
+/// picture is held that long before the recording ends by itself.
+const MAX_CAPTURE_OUTAGE: Duration = Duration::from_secs(30);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum RecordFormat {
     Gif,
     Mp4,
@@ -67,17 +95,9 @@ impl RecordFormat {
     }
 }
 
-struct ActiveRecording {
-    stop: Arc<AtomicBool>,
-    paused: Arc<AtomicBool>,
-    join: JoinHandle<Result<PathBuf, String>>,
-}
+// ---------------------------------------------------------------- clock and status
 
-static RECORDING: Mutex<Option<ActiveRecording>> = Mutex::new(None);
-
-/// Wall-clock bookkeeping for the status indicator. Kept apart from `RECORDING` because that
-/// lock is held for the whole encoder start-up (about a second); this one is only ever held for
-/// a few instructions, so polling it never stalls and never touches the capture loop.
+/// Recorded time. Shared by picture, sound and the timer on screen.
 struct RecordingClock {
     started: Instant,
     /// Total time spent paused in earlier, already-resumed pauses.
@@ -87,7 +107,63 @@ struct RecordingClock {
     format: &'static str,
 }
 
-static CLOCK: Mutex<Option<RecordingClock>> = Mutex::new(None);
+impl RecordingClock {
+    fn start(format: RecordFormat) -> Self {
+        Self {
+            started: Instant::now(),
+            paused_total: Duration::ZERO,
+            paused_at: None,
+            format: format.ext(),
+        }
+    }
+
+    fn elapsed(&self) -> Duration {
+        elapsed_excluding_pauses(self.started.elapsed(), self.paused_total, self.paused_at)
+    }
+
+    /// Returns whether the clock is paused now.
+    fn toggle_pause(&mut self) -> bool {
+        let since_start = self.started.elapsed();
+        match self.paused_at.take() {
+            Some(at) => {
+                self.paused_total += since_start.saturating_sub(at);
+                false
+            }
+            None => {
+                self.paused_at = Some(since_start);
+                true
+            }
+        }
+    }
+}
+
+/// `None` until recording really runs, i.e. during the encoder's start-up.
+type SharedClock = Arc<Mutex<Option<RecordingClock>>>;
+
+/// Recorded time, or `None` while paused or not started.
+fn running_time(clock: &SharedClock) -> Option<Duration> {
+    let guard = clock.lock();
+    let c = guard.as_ref()?;
+    c.paused_at.is_none().then(|| c.elapsed())
+}
+
+struct ActiveRecording {
+    stop: Arc<AtomicBool>,
+    /// Set when the user stopped it, as opposed to it ending by itself.
+    user_stop: Arc<AtomicBool>,
+    join: JoinHandle<Result<Finished, String>>,
+}
+
+/// Held for the whole start-up (about a second), so nothing polls it.
+static RECORDING: Mutex<Option<ActiveRecording>> = Mutex::new(None);
+/// The active recording's clock. Only ever held for a few instructions.
+static CLOCK: Mutex<Option<SharedClock>> = Mutex::new(None);
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// True from the moment a recording starts until its file is finished.
+pub fn is_active() -> bool {
+    ACTIVE.load(Ordering::SeqCst)
+}
 
 #[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -113,24 +189,23 @@ pub fn elapsed_excluding_pauses(
 
 /// Snapshot for the title-bar pill. Never blocks on the encoder or the capture thread.
 pub fn recording_status() -> RecordingStatus {
-    let guard = CLOCK.lock();
-    match guard.as_ref() {
+    let clock = CLOCK.lock().clone();
+    let guard = clock.as_ref().map(|c| c.lock());
+    match guard.as_ref().and_then(|g| g.as_ref()) {
         None => RecordingStatus {
             state: "idle",
             elapsed_ms: 0,
             format: None,
         },
-        Some(c) => {
-            let elapsed =
-                elapsed_excluding_pauses(c.started.elapsed(), c.paused_total, c.paused_at);
-            RecordingStatus {
-                state: if c.paused_at.is_some() { "paused" } else { "recording" },
-                elapsed_ms: elapsed.as_millis() as u64,
-                format: Some(c.format.to_string()),
-            }
-        }
+        Some(c) => RecordingStatus {
+            state: if c.paused_at.is_some() { "paused" } else { "recording" },
+            elapsed_ms: c.elapsed().as_millis() as u64,
+            format: Some(c.format.to_string()),
+        },
     }
 }
+
+// ---------------------------------------------------------------- files
 
 pub fn recordings_dir() -> Result<PathBuf, String> {
     // Videos, not Pictures. Older recordings stay in Pictures/SnipClip/recordings and keep
@@ -174,14 +249,138 @@ fn scale_down(img: RgbaImage) -> RgbaImage {
     image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle)
 }
 
-struct Mp4PipeEncoder {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    stderr: Option<JoinHandle<String>>,
-    output: PathBuf,
-    width: u32,
-    height: u32,
+/// Unfinished recordings and editor previews. Inside the recordings folder because only that
+/// folder may be shown in the app, and so that finishing is a rename, not a copy.
+pub fn working_dir(recordings: &Path) -> PathBuf {
+    recordings.join("_working")
 }
+
+const WORK_VIDEO: &str = "video.mkv";
+const WORK_AUDIO: &str = "audio.f32";
+const WORK_GIF: &str = "clip.gif";
+
+/// `<name>.<ext>`, or `<name>_2.<ext>` and so on when that is taken.
+pub(crate) fn free_path(dir: &Path, name: &str, ext: &str) -> PathBuf {
+    let mut path = dir.join(format!("{name}.{ext}"));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{name}_{n}.{ext}"));
+        n += 1;
+    }
+    path
+}
+
+/// Folder name while recording: the final name plus the owner's process id.
+fn work_name(name: &str, pid: u32) -> String {
+    format!("{name}.{pid}")
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Finished {
+    pub path: PathBuf,
+    /// Something the user should know, e.g. why the recording ended early.
+    pub note: Option<String>,
+}
+
+fn file_len(path: &Path) -> u64 {
+    fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+/// Turns a working folder into a finished recording and removes the folder.
+/// `Ok(None)` when nothing had been recorded.
+fn assemble(ffmpeg: &Path, work: &Path, out_dir: &Path, name: &str) -> Result<Option<Finished>, String> {
+    let done = |from: &Path, ext: &str, note: Option<&str>| {
+        let path = free_path(out_dir, name, ext);
+        fs::rename(from, &path)
+            .map_err(|e| format!("could not finish the recording, it is kept in {}: {e}", work.display()))?;
+        let _ = fs::remove_dir_all(work);
+        Ok(Some(Finished {
+            path,
+            note: note.map(str::to_string),
+        }))
+    };
+
+    let gif = work.join(WORK_GIF);
+    if file_len(&gif) > 0 {
+        return done(&gif, "gif", None);
+    }
+    let video = work.join(WORK_VIDEO);
+    if file_len(&video) == 0 {
+        let _ = fs::remove_dir_all(work);
+        return Ok(None);
+    }
+    let audio = work.join(WORK_AUDIO);
+    let mp4 = work.join("final.mp4");
+    let has_audio = file_len(&audio) > 0;
+    if has_audio && remux(ffmpeg, &video, Some(&audio), &mp4).is_ok() {
+        return done(&mp4, "mp4", None);
+    }
+    if let Err(e) = remux(ffmpeg, &video, None, &mp4) {
+        // still playable in most players, and nothing is lost
+        eprintln!("recording could not be converted to mp4: {e}");
+        return done(&video, "mkv", Some("It was saved as an MKV file because converting it to MP4 failed."));
+    }
+    done(&mp4, "mp4", has_audio.then_some("The sound could not be added."))
+}
+
+fn remux(ffmpeg: &Path, video: &Path, audio: Option<&Path>, output: &Path) -> Result<(), String> {
+    let mut cmd = ffmpeg_command(ffmpeg);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+        .arg(video);
+    if let Some(audio) = audio {
+        cmd.args(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i"])
+            .arg(audio)
+            .args(["-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "192k"])
+            .args(["-af", "apad", "-shortest"]);
+    }
+    cmd.args(["-c:v", "copy", "-movflags", "+faststart"]).arg(output);
+    let result = run_helper(&mut cmd).map_err(|e| format!("ffmpeg failed to start: {e}"))?;
+    if !result.status.success() || file_len(output) == 0 {
+        let _ = fs::remove_file(output);
+        return Err(String::from_utf8_lossy(&result.stderr).trim().to_string());
+    }
+    Ok(())
+}
+
+/// Finishes recordings that a crash, a power cut or a forced close interrupted.
+pub fn recover(ffmpeg: &Path, recordings: &Path) -> Vec<Finished> {
+    let own_pid = std::process::id().to_string();
+    let Ok(entries) = fs::read_dir(working_dir(recordings)) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let folder = entry.file_name().to_string_lossy().into_owned();
+        let Some((name, pid)) = folder.rsplit_once('.') else {
+            continue;
+        };
+        if pid == own_pid || !entry.path().is_dir() {
+            continue;
+        }
+        match assemble(ffmpeg, &entry.path(), recordings, name) {
+            Ok(Some(finished)) => found.push(finished),
+            Ok(None) => {}
+            Err(e) => eprintln!("recording {folder} could not be recovered: {e}"),
+        }
+    }
+    found
+}
+
+/// [`recover`] for the real recordings folder. Cheap when there is nothing to do.
+pub fn recover_interrupted() -> Vec<Finished> {
+    let Ok(dir) = recordings_dir() else {
+        return Vec::new();
+    };
+    if !working_dir(&dir).is_dir() {
+        return Vec::new();
+    }
+    match ffmpeg_binary() {
+        Ok(ffmpeg) => recover(&ffmpeg, &dir),
+        Err(_) => Vec::new(),
+    }
+}
+
+// ---------------------------------------------------------------- ffmpeg
 
 /// `auto_download` shells out to `ffmpeg -version` on every call, costing ~750 ms each time.
 /// Resolving the binary once per process keeps that off the front of every recording.
@@ -226,613 +425,462 @@ pub(crate) fn spawn_stderr_drain(mut stderr: std::process::ChildStderr) -> JoinH
     })
 }
 
-impl Mp4PipeEncoder {
-    fn spawn(output: &Path, width: u32, height: u32, fps: u32) -> Result<Self, String> {
-        let ffmpeg = ffmpeg_binary()?;
-        let size = format!("{width}x{height}");
-        let fps_s = fps.max(1).min(60).to_string();
-        let out = output.to_string_lossy().replace('\\', "/");
+/// H.264 settings that look alike across encoders.
+pub(crate) fn h264_args(encoder: &str) -> Vec<&'static str> {
+    match encoder {
+        "h264_nvenc" => vec!["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "21", "-b:v", "0"],
+        "h264_amf" => vec!["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "21", "-qp_p", "23"],
+        "h264_qsv" => vec!["-c:v", "h264_qsv", "-preset", "faster", "-global_quality", "21"],
+        _ => vec!["-c:v", "libx264", "-preset", "ultrafast", "-crf", "21"],
+    }
+}
 
-        let mut child = ffmpeg_command(&ffmpeg)
-            .args([
-                "-y",
-                "-f",
-                "rawvideo",
-                "-pixel_format",
-                "bgra",
-                "-video_size",
-                &size,
-                "-framerate",
-                &fps_s,
-                "-i",
-                "-",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "ultrafast",
-                "-pix_fmt",
-                "yuv420p",
-                "-movflags",
-                "+faststart",
-                &out,
-            ])
+/// Correct colours: without the tags players guess, and guess differently per resolution.
+const TO_VIDEO_COLORS: &str = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p";
+const COLOR_TAGS: [&str; 6] = [
+    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+];
+
+/// The graphics card's encoder when it has one that works, so recording a game or a large area
+/// does not compete with it for the processor.
+pub(crate) fn pick_encoder(ffmpeg: &Path, width: u32, height: u32) -> &'static str {
+    // hardware encoders refuse very small and very wide pictures
+    if width < 256 || height < 256 || width > 4096 || height > 4096 {
+        return "libx264";
+    }
+    static WORKING: OnceLock<&'static str> = OnceLock::new();
+    WORKING.get_or_init(|| {
+        ["h264_nvenc", "h264_amf", "h264_qsv"]
+            .into_iter()
+            .find(|encoder| {
+                run_helper(
+                    ffmpeg_command(ffmpeg)
+                        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi"])
+                        .args(["-i", "color=size=640x360:rate=30", "-frames:v", "3"])
+                        .args(["-vf", TO_VIDEO_COLORS])
+                        .args(h264_args(encoder))
+                        .args(["-f", "null", "-"]),
+                )
+                .is_ok_and(|o| o.status.success())
+            })
+            .unwrap_or("libx264")
+    })
+}
+
+struct PipeEncoder {
+    child: Child,
+    frames: RawMkv<ChildStdin>,
+    stderr: Option<JoinHandle<String>>,
+}
+
+impl PipeEncoder {
+    fn spawn(ffmpeg: &Path, encoder: &str, output: &Path, w: u32, h: u32, fps: u32) -> Result<Self, String> {
+        let mut child = ffmpeg_command(ffmpeg)
+            .args(["-y", "-hide_banner", "-loglevel", "error"])
+            // the stream describes itself completely, so there is nothing to analyse first
+            .args(["-probesize", "32", "-analyzeduration", "0", "-f", "matroska", "-i", "-"])
+            .args(["-vf", TO_VIDEO_COLORS])
+            // a steady frame rate, repeating the last picture where one was skipped
+            .args(["-fps_mode", "cfr", "-r", &fps.to_string()])
+            .args(h264_args(encoder))
+            .args(COLOR_TAGS)
+            .args(["-g", &(fps * 2).to_string()])
+            // written out at least once a second, so a crash costs at most that
+            .args(["-flush_packets", "1", "-f", "matroska", "-cluster_time_limit", "1000"])
+            .arg(output)
             .stdin(Stdio::piped())
+            .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("ffmpeg failed to start (is it installed?): {e}"))?;
-
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "ffmpeg stdin unavailable".to_string())?;
+            .map_err(|e| format!("ffmpeg failed to start: {e}"))?;
+        crate::child_job::adopt(&child);
         // Drain stderr continuously: if the pipe fills on a long recording, ffmpeg blocks.
         let stderr = child.stderr.take().map(spawn_stderr_drain);
-
-        Ok(Self {
-            child,
-            stdin: Some(stdin),
-            stderr,
-            output: output.to_path_buf(),
-            width,
-            height,
-        })
+        let stdin = child.stdin.take().ok_or("ffmpeg stdin unavailable")?;
+        let frames = RawMkv::new(stdin, w, h, fps).map_err(map_encoder_io_error)?;
+        Ok(Self { child, frames, stderr })
     }
 
-    fn write_bgra_frame(&mut self, bgra: &[u8]) -> Result<(), String> {
-        let expected = (self.width as usize) * (self.height as usize) * 4;
-        if bgra.len() != expected {
-            return Err(format!(
-                "frame size mismatch: got {} bytes, expected {expected}",
-                bgra.len()
-            ));
-        }
-        self.stdin
-            .as_mut()
-            .ok_or_else(|| "encoder stdin closed".to_string())?
-            .write_all(bgra)
+    fn write(&mut self, at: Duration, bgra: &[u8]) -> Result<(), String> {
+        self.frames
+            .write_frame(at.as_micros() as u64, bgra)
             .map_err(map_encoder_io_error)
     }
 
-    fn abort(mut self) {
-        drop(self.stdin.take());
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = fs::remove_file(&self.output);
-    }
-
-    fn finish(mut self) -> Result<PathBuf, String> {
-        // dropping stdin to send EOF and awaiting ffmpeg exit so the mp4 container headers write properly
-        drop(self.stdin.take());
-        let status = self.child.wait().map_err(|e| e.to_string())?;
-        let stderr_buf = self
-            .stderr
-            .take()
-            .and_then(|h| h.join().ok())
-            .unwrap_or_default();
-        if !status.success() {
-            let _ = fs::remove_file(&self.output);
-            eprintln!("ffmpeg stderr: {}", stderr_buf.trim());
-            return Err(format!("ffmpeg exited with {:?}", status.code()));
+    fn finish(self) -> Result<(), String> {
+        let Self { mut child, frames, stderr } = self;
+        drop(frames.into_inner()); // end of input, so ffmpeg completes the file
+        let status = child.wait().map_err(|e| e.to_string())?;
+        let log = stderr.and_then(|h| h.join().ok()).unwrap_or_default();
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("the video encoder failed: {}", log.trim()))
         }
-        let len = fs::metadata(&self.output).map_err(|e| e.to_string())?.len();
-        if len == 0 {
-            return Err("ffmpeg produced an empty mp4 file".into());
-        }
-        Ok(self.output)
     }
 }
 
-fn mux_system_audio(video: &Path, audio: &Path, output: &Path) -> Result<(), String> {
-    let ffmpeg = ffmpeg_binary()?;
-    let result = ffmpeg_command(&ffmpeg)
-        .args([
-            "-y",
-            "-i",
-            &video.to_string_lossy(),
-            "-f",
-            "f32le",
-            "-ar",
-            "48000",
-            "-ac",
-            "2",
-            "-i",
-            &audio.to_string_lossy(),
-            "-c:v",
-            "copy",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-af",
-            "apad",
-            "-shortest",
-            "-movflags",
-            "+faststart",
-            &output.to_string_lossy(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| format!("ffmpeg audio mux failed to start: {e}"))?;
+// ---------------------------------------------------------------- pictures
 
-    if !result.status.success() {
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        eprintln!("ffmpeg audio mux stderr: {}", stderr.trim());
-        let _ = fs::remove_file(output);
-        return Err(format!(
-            "ffmpeg audio mux exited with {:?}",
-            result.status.code()
-        ));
-    }
-    Ok(())
+struct RawFrame {
+    at: Duration,
+    bgra: Vec<u8>,
 }
 
-/// Encodes frames as they arrive, so a long GIF never sits in RAM as raw RGBA
-/// (450 frames at 1280 px used to be ~1.6 GB before the first byte was written).
-fn encode_gif_stream(
-    frames: mpsc::Receiver<RgbaImage>,
+/// Takes `fps` pictures per second of recorded time and hands them on until `stop`.
+///
+/// When the receiver is behind, the picture is skipped rather than queued: queued pictures are
+/// tens of megabytes each. Returns why it ended early, if it did.
+fn pump_frames(
+    mut capture: impl FnMut(&mut Vec<u8>) -> Result<(), String>,
+    clock: &SharedClock,
     fps: u32,
-    path: &Path,
-) -> Result<(), String> {
-    let delay = (100 / fps.max(1).min(30)) as u16;
-    let mut encoder: Option<(Encoder<std::io::BufWriter<fs::File>>, u16, u16)> = None;
-    for frame in frames {
-        let (w, h) = (frame.width() as u16, frame.height() as u16);
-        if encoder.is_none() {
-            let file = fs::File::create(path).map_err(|e| e.to_string())?;
-            let mut enc = Encoder::new(std::io::BufWriter::new(file), w, h, &[])
-                .map_err(|e| e.to_string())?;
-            enc.set_repeat(Repeat::Infinite).map_err(|e| e.to_string())?;
-            encoder = Some((enc, w, h));
-        }
-        let Some((enc, ew, eh)) = encoder.as_mut() else {
+    stop: &AtomicBool,
+    out: mpsc::SyncSender<RawFrame>,
+    recycled: mpsc::Receiver<Vec<u8>>,
+    limit: Option<Duration>,
+    max_outage: Duration,
+) -> Option<String> {
+    let at = |slot: u64| Duration::from_secs_f64(slot as f64 / fps as f64);
+    let mut next = 0u64;
+    let mut failing_since: Option<Instant> = None;
+    while !stop.load(Ordering::SeqCst) {
+        let Some(now) = running_time(clock) else {
+            thread::sleep(Duration::from_millis(5));
             continue;
         };
-        if (w, h) != (*ew, *eh) {
+        if let Some(limit) = limit.filter(|l| now >= *l) {
+            return Some(format!(
+                "GIFs stop after {} seconds. Record as MP4 for longer clips.",
+                limit.as_secs()
+            ));
+        }
+        if now < at(next) {
+            thread::sleep((at(next) - now).min(Duration::from_millis(20)));
             continue;
         }
-        let mut rgba = frame.into_raw();
-        // speed 1 is the slowest quantiser setting and cost ~275 ms per frame; 10 is the
-        // crate's balanced setting and keeps stopping a GIF from hanging for half a minute
-        let mut gif_frame = Frame::from_rgba_speed(w, h, &mut rgba, 10);
-        gif_frame.delay = delay;
-        gif_frame.dispose = DisposalMethod::Background;
-        enc.write_frame(&gif_frame).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
+        let slot = next.max((now.as_secs_f64() * fps as f64) as u64);
+        next = slot + 1;
 
-fn capture_gif_loop(
-    x: i32,
-    y: i32,
-    width: u32,
-    height: u32,
-    fps: u32,
-    stop: Arc<AtomicBool>,
-    paused: Arc<AtomicBool>,
-    output: PathBuf,
-    ready: &mpsc::Sender<ReadySignal>,
-) -> Result<PathBuf, String> {
-    let frame_interval = Duration::from_millis((1000 / fps.max(1).min(30)) as u64);
-    let mut capturer = crate::screen_capture::RegionCapturer::new(x, y, width, height)?;
-    let mut scratch = vec![0u8; capturer.frame_bytes()];
-
-    let (tx, rx) = mpsc::channel::<RgbaImage>();
-    let encode_to = output.clone();
-    let encoder = thread::Builder::new()
-        .name("gif-encode".into())
-        .spawn(move || encode_gif_stream(rx, fps, &encode_to))
-        .map_err(|e| e.to_string())?;
-    let _ = ready.send(Ok(()));
-
-    let mut sent = 0usize;
-    let mut capture_error = None;
-    while !stop.load(Ordering::SeqCst) && sent < MAX_FRAMES {
-        let tick = Instant::now();
-        if !paused.load(Ordering::SeqCst) {
-            match capturer.capture_rgba(&mut scratch) {
-                // a closed channel means the encoder already failed; its error is reported below
-                Ok(raw) => {
-                    if tx.send(scale_down(raw)).is_err() {
-                        break;
-                    }
-                    sent += 1;
-                }
-                Err(e) => {
-                    capture_error = Some(e);
-                    break;
-                }
+        let mut bgra = recycled.try_recv().unwrap_or_default();
+        if let Err(error) = capture(&mut bgra) {
+            let since = *failing_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= max_outage {
+                return Some(format!("The recording ended because the screen could not be read: {error}"));
             }
+            thread::sleep(Duration::from_millis(50));
+            continue;
         }
-        let elapsed = tick.elapsed();
-        if elapsed < frame_interval {
-            thread::sleep(frame_interval - elapsed);
+        failing_since = None;
+        if let Err(mpsc::TrySendError::Disconnected(_)) = out.try_send(RawFrame { at: at(slot), bgra }) {
+            return None; // the writer already has the reason
         }
     }
-    drop(tx);
-
-    let encoded = encoder
-        .join()
-        .unwrap_or_else(|_| Err("gif encoder thread panicked".into()));
-    let result = match (capture_error, encoded) {
-        (Some(e), _) | (None, Err(e)) => Err(e),
-        (None, Ok(())) if sent == 0 => Err("no frames captured".to_string()),
-        (None, Ok(())) => Ok(()),
-    };
-    if let Err(e) = result {
-        let _ = fs::remove_file(&output);
-        return Err(e);
-    }
-    Ok(output)
-}
-
-/// Handoff point between the capture thread and the encoder thread. `fresh` lets the
-/// encoder tell a newly captured frame apart from one it has already written.
-struct FrameSlot {
-    buffer: Vec<u8>,
-    fresh: bool,
+    None
 }
 
 /// Reports whether the recording actually reached the point of writing frames.
 type ReadySignal = Result<(), String>;
 
-fn capture_mp4_loop(
-    x: i32,
-    y: i32,
-    width: u32,
-    height: u32,
-    fps: u32,
-    stop: Arc<AtomicBool>,
-    paused: Arc<AtomicBool>,
-    output: PathBuf,
-    system_audio: bool,
-    ready: &mpsc::Sender<ReadySignal>,
-) -> Result<PathBuf, String> {
-    let stats = std::env::var_os("SNIPCLIP_RECORD_STATS").is_some();
-    let (safe_width, safe_height) = sanitize_even_dimensions(width, height)?;
-    let frame_bytes = (safe_width as usize) * (safe_height as usize) * 4;
-
-    let slot = Arc::new(Mutex::new(FrameSlot {
-        buffer: vec![0u8; frame_bytes],
-        fresh: false,
-    }));
-    let capture_error = Arc::new(Mutex::new(None::<String>));
-
-    let capture_slot = slot.clone();
-    let capture_error_out = capture_error.clone();
-    let capture_stop = stop.clone();
-    let capture_paused = paused.clone();
-    let (startup_tx, startup_rx) = mpsc::sync_channel::<Result<(), String>>(1);
-
-    // the GDI capturer owns raw device contexts and is not Send, so it has to be built here
-    let capture_thread = thread::spawn(move || {
-        let mut capturer =
-            match crate::screen_capture::RegionCapturer::new(x, y, safe_width, safe_height) {
-                Ok(capturer) => capturer,
-                Err(error) => {
-                    let _ = startup_tx.send(Err(error));
-                    return;
-                }
-            };
-
-        let mut local = vec![0u8; frame_bytes];
-        let mut announced = false;
-
-        while !capture_stop.load(Ordering::SeqCst) {
-            if capture_paused.load(Ordering::SeqCst) {
-                thread::sleep(Duration::from_millis(10));
-                continue;
-            }
-
-            if let Err(error) = capturer.capture_into(&mut local) {
-                if !announced {
-                    let _ = startup_tx.send(Err(error));
-                } else {
-                    *capture_error_out.lock() = Some(error);
-                    capture_stop.store(true, Ordering::SeqCst);
-                }
-                return;
-            }
-
-            // swapping buffers keeps a multi-megabyte frame copy out of the capture loop
-            {
-                let mut guard = capture_slot.lock();
-                std::mem::swap(&mut local, &mut guard.buffer);
-                guard.fresh = true;
-            }
-
-            // announcing only after the first real frame guarantees the encoder never
-            // writes the initial blank buffer
-            if !announced {
-                announced = true;
-                let _ = startup_tx.send(Ok(()));
-            }
-        }
-    });
-
-    match startup_rx.recv() {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => {
-            stop.store(true, Ordering::SeqCst);
-            let _ = capture_thread.join();
-            return Err(error);
-        }
-        Err(_) => {
-            stop.store(true, Ordering::SeqCst);
-            let _ = capture_thread.join();
-            return Err("screen capture thread stopped unexpectedly".into());
-        }
-    }
-
-    let silent_output = if system_audio {
-        output.with_extension("video.mp4")
-    } else {
-        output.clone()
-    };
-    let audio_output = output.with_extension("audio.f32");
-    let mut encoder = match Mp4PipeEncoder::spawn(&silent_output, safe_width, safe_height, fps) {
-        Ok(encoder) => encoder,
-        Err(error) => {
-            stop.store(true, Ordering::SeqCst);
-            let _ = capture_thread.join();
-            return Err(error);
-        }
-    };
-    let audio_capture = if system_audio {
-        match crate::system_audio::SystemAudioCapture::start(
-            audio_output.clone(),
-            stop.clone(),
-            paused.clone(),
-        ) {
-            Ok(capture) => Some(capture),
-            Err(error) => {
-                stop.store(true, Ordering::SeqCst);
-                let _ = capture_thread.join();
-                encoder.abort();
-                return Err(format!("desktop audio unavailable: {error}"));
-            }
-        }
-    } else {
-        None
-    };
-
-    // the encoder is live, so the caller's elapsed timer can now track the video timeline
-    let _ = ready.send(Ok(()));
-
-    let frame_interval = Duration::from_secs_f64(1.0 / fps.max(1).min(60) as f64);
-    let mut scratch = vec![0u8; frame_bytes];
-    let mut frame_count = 0usize;
-    let mut next_tick = Instant::now();
-
-    let loop_start = Instant::now();
-    let mut write_time = Duration::ZERO;
-    let mut stale_frames = 0usize;
-    let mut resyncs = 0usize;
-
-    // feeding ffmpeg on a strict interval so the video timeline stays 1:1 with real time
-    while !stop.load(Ordering::SeqCst) {
-        if paused.load(Ordering::SeqCst) {
-            thread::sleep(Duration::from_millis(10));
-            next_tick = Instant::now() + frame_interval;
-            continue;
-        }
-
-        let now = Instant::now();
-        if now < next_tick {
-            thread::sleep(next_tick - now);
-        }
-        if stop.load(Ordering::SeqCst) {
-            break;
-        }
-
-        // a stale scratch buffer re-sends the previous frame, so a static screen still
-        // advances the timeline at the real-time rate instead of speeding the video up
-        {
-            let mut guard = slot.lock();
-            if guard.fresh {
-                std::mem::swap(&mut scratch, &mut guard.buffer);
-                guard.fresh = false;
-            } else {
-                stale_frames += 1;
-            }
-        }
-
-        let write_started = Instant::now();
-        let write_result = encoder.write_bgra_frame(&scratch);
-        write_time += write_started.elapsed();
-        if let Err(error) = write_result {
-            stop.store(true, Ordering::SeqCst);
-            let _ = capture_thread.join();
-            if let Some(capture) = audio_capture {
-                let _ = capture.finish();
-            }
-            encoder.abort();
-            let _ = fs::remove_file(&audio_output);
-            return Err(error);
-        }
-        frame_count += 1;
-
-        next_tick += frame_interval;
-        // resyncing after a long stall avoids a burst of catch-up frames
-        let now = Instant::now();
-        if next_tick + frame_interval * 4 < now {
-            next_tick = now;
-            resyncs += 1;
-        }
-    }
-
-    // set SNIPCLIP_RECORD_STATS to check pacing health: a high stale count means capture
-    // could not keep up and the video will contain duplicated frames
-    if stats {
-        let wall = loop_start.elapsed().as_secs_f64();
-        eprintln!(
-            "[record stats] wall {wall:.2}s  frames {frame_count}  effective {:.1} fps (target {fps})  \
-             encode {:.2} ms/frame  duplicated {stale_frames}  resyncs {resyncs}",
-            frame_count as f64 / wall,
-            write_time.as_secs_f64() * 1000.0 / frame_count.max(1) as f64,
-        );
-    }
-
-    let _ = capture_thread.join();
-    let captured_audio = match audio_capture {
-        Some(capture) => match capture.finish() {
-            Ok(path) => Some(path),
-            Err(error) => {
-                encoder.abort();
-                let _ = fs::remove_file(&audio_output);
-                return Err(format!("desktop audio capture failed: {error}"));
-            }
-        },
-        None => None,
-    };
-    if let Some(error) = capture_error.lock().take() {
-        encoder.abort();
-        let _ = fs::remove_file(&audio_output);
-        return Err(error);
-    }
-    if frame_count == 0 {
-        encoder.abort();
-        let _ = fs::remove_file(&audio_output);
-        return Err("no frames captured".into());
-    }
-
-    let video = encoder.finish()?;
-    let Some(audio) = captured_audio else {
-        return Ok(video);
-    };
-
-    let audio_len = fs::metadata(&audio).map(|m| m.len()).unwrap_or(0);
-    if audio_len == 0 {
-        fs::rename(&video, &output).map_err(|e| e.to_string())?;
-    } else {
-        if let Err(error) = mux_system_audio(&video, &audio, &output) {
-            let _ = fs::remove_file(&video);
-            let _ = fs::remove_file(&audio);
-            return Err(error);
-        }
-        let _ = fs::remove_file(&video);
-    }
-    let _ = fs::remove_file(&audio);
-    Ok(output)
-}
-
-fn capture_loop(
-    x: i32,
-    y: i32,
+struct Job {
     width: u32,
     height: u32,
     fps: u32,
     format: RecordFormat,
-    stop: Arc<AtomicBool>,
-    paused: Arc<AtomicBool>,
     system_audio: bool,
-    ready: mpsc::Sender<ReadySignal>,
-) -> Result<PathBuf, String> {
-    let result = (|| -> Result<PathBuf, String> {
-        let out_dir = recordings_dir()?;
-        fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
-        let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
-        let output = out_dir.join(format!("SnipClip_{stamp}.{}", format.ext()));
-
-        match format {
-            RecordFormat::Gif => {
-                capture_gif_loop(x, y, width, height, fps, stop, paused, output, &ready)
-            }
-            RecordFormat::Mp4 => capture_mp4_loop(
-                x,
-                y,
-                width,
-                height,
-                fps,
-                stop,
-                paused,
-                output,
-                system_audio,
-                &ready,
-            ),
-        }
-    })();
-
-    // only reaches the caller when the failure happened before readiness was announced
-    if let Err(error) = &result {
-        let _ = ready.send(Err(error.clone()));
-    }
-    result
+    stop: Arc<AtomicBool>,
+    clock: SharedClock,
+    ffmpeg: PathBuf,
+    out_dir: PathBuf,
+    max_outage: Duration,
 }
 
+/// Runs a whole recording. `open` creates the picture source on the capture thread, because the
+/// Windows one owns device contexts that must stay on the thread that made them.
+fn record<C, O>(job: Job, open: O, ready: &mpsc::Sender<ReadySignal>) -> Result<Finished, String>
+where
+    C: FnMut(&mut Vec<u8>) -> Result<(), String>,
+    O: FnOnce() -> Result<C, String> + Send,
+{
+    let name = format!("SnipClip_{}", chrono::Local::now().format("%Y%m%d_%H%M%S"));
+    let work = working_dir(&job.out_dir).join(work_name(&name, std::process::id()));
+    fs::create_dir_all(&work).map_err(|e| format!("could not create {}: {e}", work.display()))?;
+
+    // two waiting pictures absorb a hiccup; more would only cost memory
+    let (frame_tx, frame_rx) = mpsc::sync_channel::<RawFrame>(2);
+    let (recycle_tx, recycle_rx) = mpsc::channel::<Vec<u8>>();
+    let (opened_tx, opened_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+    let limit = (job.format == RecordFormat::Gif)
+        .then(|| Duration::from_secs(MAX_GIF_SECONDS as u64));
+
+    let outcome = thread::scope(|scope| {
+        let job = &job;
+        let pictures = scope.spawn(move || {
+            let mut capture = match open() {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = opened_tx.send(Err(e));
+                    return None;
+                }
+            };
+            // one trial picture, so a source that cannot work fails the start
+            let first = capture(&mut Vec::new());
+            let ok = first.is_ok();
+            let _ = opened_tx.send(first);
+            if !ok {
+                return None;
+            }
+            pump_frames(
+                capture, &job.clock, job.fps, &job.stop, frame_tx, recycle_rx, limit, job.max_outage,
+            )
+        });
+
+        let start = opened_rx
+            .recv()
+            .unwrap_or_else(|_| Err("screen capture stopped unexpectedly".into()));
+        let written = start.and_then(|()| match job.format {
+            RecordFormat::Mp4 => write_mp4(job, &work, frame_rx, recycle_tx, ready),
+            RecordFormat::Gif => write_gif(job, &work, frame_rx, recycle_tx, ready),
+        });
+        // also ends the capture thread when it was the writer that failed
+        job.stop.store(true, Ordering::SeqCst);
+        let ended = pictures
+            .join()
+            .unwrap_or_else(|_| Some("Screen capture stopped unexpectedly.".into()));
+        written.map(|note| ended.or(note))
+    });
+
+    let note = match outcome {
+        Ok(note) => note,
+        Err(e) => {
+            // failed before anything was recorded
+            let _ = fs::remove_dir_all(&work);
+            return Err(e);
+        }
+    };
+    match assemble(&job.ffmpeg, &work, &job.out_dir, &name)? {
+        Some(done) => Ok(Finished {
+            path: done.path,
+            note: note.or(done.note),
+        }),
+        None => Err(note.unwrap_or_else(|| "nothing was recorded".into())),
+    }
+}
+
+fn write_mp4(
+    job: &Job,
+    work: &Path,
+    frames: mpsc::Receiver<RawFrame>,
+    recycle: mpsc::Sender<Vec<u8>>,
+    ready: &mpsc::Sender<ReadySignal>,
+) -> Result<Option<String>, String> {
+    let video = work.join(WORK_VIDEO);
+    let picked = pick_encoder(&job.ffmpeg, job.width, job.height);
+    let spawn = |encoder| PipeEncoder::spawn(&job.ffmpeg, encoder, &video, job.width, job.height, job.fps);
+    let mut encoder = spawn(picked)?;
+
+    let audio_file = if job.system_audio {
+        Some(fs::File::create(work.join(WORK_AUDIO)).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
+    // everything is running, so recorded time starts now
+    *job.clock.lock() = Some(RecordingClock::start(job.format));
+    let _ = ready.send(Ok(()));
+
+    thread::scope(|scope| {
+        let sound = audio_file.map(|file| {
+            scope.spawn(move || {
+                let mut out = std::io::BufWriter::new(file);
+                crate::system_audio::pump(
+                    &mut out,
+                    || running_time(&job.clock),
+                    &job.stop,
+                    crate::system_audio::AudioSource::open,
+                )
+            })
+        });
+
+        let mut note = None;
+        let mut may_fall_back = picked != "libx264";
+        for frame in frames {
+            let mut result = encoder.write(frame.at, &frame.bgra);
+            // a graphics card can still refuse this exact size or run out of encoder sessions,
+            // which shows right away; the processor always works
+            if result.is_err() && may_fall_back && file_len(&video) < 64 * 1024 {
+                may_fall_back = false;
+                encoder = match spawn("libx264") {
+                    Ok(e) => e,
+                    Err(e) => {
+                        note = Some(e);
+                        break;
+                    }
+                };
+                result = encoder.write(frame.at, &frame.bgra);
+            }
+            let _ = recycle.send(frame.bgra);
+            if let Err(e) = result {
+                note = Some(format!("The recording ended early because {e}."));
+                break;
+            }
+        }
+        job.stop.store(true, Ordering::SeqCst);
+        if let Err(e) = encoder.finish() {
+            eprintln!("{e}");
+            note.get_or_insert_with(|| "The recording ended early because the video encoder failed.".into());
+        }
+        if let Some(sound) = sound {
+            if !matches!(sound.join(), Ok(Ok(()))) {
+                note.get_or_insert_with(|| "The sound ends early because it could not be saved.".into());
+            }
+        }
+        Ok(note)
+    })
+}
+
+fn write_gif(
+    job: &Job,
+    work: &Path,
+    frames: mpsc::Receiver<RawFrame>,
+    recycle: mpsc::Sender<Vec<u8>>,
+    ready: &mpsc::Sender<ReadySignal>,
+) -> Result<Option<String>, String> {
+    let file = fs::File::create(work.join(WORK_GIF)).map_err(|e| e.to_string())?;
+    *job.clock.lock() = Some(RecordingClock::start(job.format));
+    let _ = ready.send(Ok(()));
+
+    let mut out: Option<Encoder<std::io::BufWriter<fs::File>>> = None;
+    let mut file = Some(file);
+    // a GIF picture stores how long it stays up, which is only known once the next one arrives
+    let mut pending: Option<(Duration, Frame<'static>)> = None;
+    let mut encode = |frame: RawFrame| -> Result<(), String> {
+        let image = scale_down(crate::screen_capture::bgra_to_rgba(job.width, job.height, &frame.bgra)?);
+        let _ = recycle.send(frame.bgra);
+        let (w, h) = (image.width() as u16, image.height() as u16);
+        if let Some(file) = file.take() {
+            let mut encoder = Encoder::new(std::io::BufWriter::new(file), w, h, &[]).map_err(|e| e.to_string())?;
+            encoder.set_repeat(Repeat::Infinite).map_err(|e| e.to_string())?;
+            out = Some(encoder);
+        }
+        // speed 1 is the slowest quantiser setting and cost ~275 ms per frame; 10 is the
+        // crate's balanced setting
+        let mut next = Frame::from_rgba_speed(w, h, &mut image.into_raw(), 10);
+        next.dispose = DisposalMethod::Background;
+        if let (Some((at, mut shown)), Some(encoder)) = (pending.take(), out.as_mut()) {
+            shown.delay = centiseconds(at, frame.at);
+            encoder.write_frame(&shown).map_err(|e| e.to_string())?;
+        }
+        pending = Some((frame.at, next));
+        Ok(())
+    };
+    let mut note = None;
+    for frame in frames {
+        if let Err(e) = encode(frame) {
+            note = Some(format!("The recording ended early because it could not be saved: {e}"));
+            break;
+        }
+    }
+    let end = job.clock.lock().as_ref().map(|c| c.elapsed()).unwrap_or_default();
+    if let (Some((at, mut shown)), Some(encoder)) = (pending.take(), out.as_mut()) {
+        shown.delay = centiseconds(at, end).clamp(2, 100);
+        if let Err(e) = encoder.write_frame(&shown) {
+            note.get_or_insert_with(|| format!("The last picture could not be saved: {e}"));
+        }
+    }
+    Ok(note)
+}
+
+/// Rounded from absolute times, so the rounding of single pictures never adds up.
+fn centiseconds(from: Duration, to: Duration) -> u16 {
+    let cs = |d: Duration| (d.as_millis() as u64 + 5) / 10;
+    cs(to).saturating_sub(cs(from)).clamp(2, u16::MAX as u64) as u16
+}
+
+// ---------------------------------------------------------------- start, pause, stop
+
+pub struct Region {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub struct Options {
+    pub fps: u32,
+    pub format: String,
+    pub system_audio: bool,
+    pub cursor: bool,
+}
+
+/// `on_end` runs when the recording ends without [`stop_region_recording`] being called; the
+/// caller still has to call that to get the file.
 pub fn start_region_recording(
-    x: i32,
-    y: i32,
-    width: u32,
-    height: u32,
-    fps: u32,
-    format: String,
-    system_audio: bool,
+    region: Region,
+    options: Options,
+    on_end: impl FnOnce() + Send + 'static,
 ) -> Result<(), String> {
     let mut guard = RECORDING.lock();
     if guard.is_some() {
-        return Err("recording already in progress".into());
+        return Err("a recording is already running".into());
     }
-
-    let fmt = RecordFormat::parse(&format);
-    let (width, height) = if fmt == RecordFormat::Mp4 {
-        sanitize_even_dimensions(width, height)?
-    } else {
-        (width.max(2), height.max(2))
-    };
-
-    let stop = Arc::new(AtomicBool::new(false));
-    let paused = Arc::new(AtomicBool::new(false));
-    let stop_t = stop.clone();
-    let paused_t = paused.clone();
-    let fps = if fmt == RecordFormat::Mp4 {
-        resolve_mp4_fps(x, y, fps)
-    } else if fps == 0 {
+    let Region { x, y, width, height } = region;
+    let format = RecordFormat::parse(&options.format);
+    let (width, height) = sanitize_even_dimensions(width, height)?;
+    let fps = match format {
+        RecordFormat::Mp4 => resolve_mp4_fps(x, y, options.fps),
         // GIF pays for every frame in palette quantisation and file size, so it does not
         // want the display refresh rate that MP4 targets
-        15
-    } else {
-        fps.clamp(1, 30)
+        RecordFormat::Gif if options.fps == 0 => 15,
+        RecordFormat::Gif => options.fps.clamp(1, 30),
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let clock: SharedClock = Arc::default();
+    let job = Job {
+        width,
+        height,
+        fps,
+        format,
+        system_audio: options.system_audio && format == RecordFormat::Mp4,
+        stop: stop.clone(),
+        clock: clock.clone(),
+        ffmpeg: ffmpeg_binary()?,
+        out_dir: recordings_dir()?,
+        max_outage: MAX_CAPTURE_OUTAGE,
     };
 
+    ACTIVE.store(true, Ordering::SeqCst);
+    let user_stop = Arc::new(AtomicBool::new(false));
     let (ready_tx, ready_rx) = mpsc::channel::<ReadySignal>();
+    let asked = user_stop.clone();
     let join = thread::spawn(move || {
-        capture_loop(
-            x,
-            y,
-            width,
-            height,
-            fps,
-            fmt,
-            stop_t,
-            paused_t,
-            system_audio && fmt == RecordFormat::Mp4,
-            ready_tx,
-        )
+        let open = move || {
+            let mut capturer = crate::screen_capture::RegionCapturer::new(x, y, width, height, options.cursor)?;
+            Ok(move |frame: &mut Vec<u8>| capturer.capture_into(frame))
+        };
+        let result = record(job, open, &ready_tx);
+        // only reaches the caller when the failure happened before readiness was announced
+        if let Err(error) = &result {
+            let _ = ready_tx.send(Err(error.clone()));
+        }
+        if !asked.load(Ordering::SeqCst) {
+            on_end();
+        }
+        result
     });
 
-    // spawning ffmpeg costs the better part of a second, so wait for frames to actually flow
-    // before reporting success; otherwise the caller's elapsed timer outruns the video length
-    match ready_rx.recv() {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => {
-            let _ = join.join();
-            return Err(error);
-        }
-        Err(_) => {
-            let _ = join.join();
-            return Err("recording failed to start".into());
-        }
+    // starting ffmpeg takes a moment, so wait until pictures flow before reporting success;
+    // otherwise the timer on screen runs ahead of the video
+    let started = ready_rx
+        .recv()
+        .unwrap_or_else(|_| Err("recording failed to start".into()));
+    if let Err(error) = started {
+        user_stop.store(true, Ordering::SeqCst);
+        let _ = join.join();
+        ACTIVE.store(false, Ordering::SeqCst);
+        return Err(error);
     }
-
-    *CLOCK.lock() = Some(RecordingClock {
-        started: Instant::now(),
-        paused_total: Duration::ZERO,
-        paused_at: None,
-        format: fmt.ext(),
-    });
-    *guard = Some(ActiveRecording { stop, paused, join });
+    *CLOCK.lock() = Some(clock);
+    *guard = Some(ActiveRecording { stop, user_stop, join });
     Ok(())
 }
 
@@ -850,44 +898,27 @@ fn resolve_mp4_fps(x: i32, y: i32, requested: u32) -> u32 {
 }
 
 pub fn pause_region_recording() -> Result<bool, String> {
-    let guard = RECORDING.lock();
-    let Some(active) = guard.as_ref() else {
-        return Err("no active recording".into());
-    };
-    let next = !active.paused.load(Ordering::SeqCst);
-    active.paused.store(next, Ordering::SeqCst);
-    if let Some(c) = CLOCK.lock().as_mut() {
-        let since_start = c.started.elapsed();
-        if next {
-            c.paused_at.get_or_insert(since_start);
-        } else if let Some(at) = c.paused_at.take() {
-            c.paused_total += since_start.saturating_sub(at);
-        }
-    }
-    Ok(next)
+    let clock = CLOCK.lock().clone().ok_or("no active recording")?;
+    let mut guard = clock.lock();
+    let clock = guard.as_mut().ok_or("no active recording")?;
+    Ok(clock.toggle_pause())
 }
 
-pub fn stop_region_recording() -> Result<String, String> {
-    let active = {
-        let mut guard = RECORDING.lock();
-        guard
-            .take()
-            .ok_or_else(|| "no active recording".to_string())?
-    };
+/// Stops and finishes the active recording.
+pub fn stop_region_recording() -> Result<Finished, String> {
+    let active = RECORDING
+        .lock()
+        .take()
+        .ok_or_else(|| "no active recording".to_string())?;
     *CLOCK.lock() = None;
-
+    active.user_stop.store(true, Ordering::SeqCst);
     active.stop.store(true, Ordering::SeqCst);
-    let path = active
+    let result = active
         .join
         .join()
-        .map_err(|_| "recording thread panicked".to_string())??;
-
-    let len = fs::metadata(&path).map_err(|e| e.to_string())?.len();
-    if path.extension().and_then(|s| s.to_str()) == Some("mp4") && len == 0 {
-        return Err("recording produced an empty mp4 file".into());
-    }
-
-    Ok(path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| Err("the recorder stopped unexpectedly; the clip is recovered the next time SnipClip starts".into()));
+    ACTIVE.store(false, Ordering::SeqCst);
+    result
 }
 
 #[cfg(test)]
@@ -919,5 +950,211 @@ mod tests {
     fn never_underflows() {
         assert_eq!(elapsed_excluding_pauses(s(5), s(9), None), s(0));
         assert_eq!(elapsed_excluding_pauses(s(5), s(0), Some(s(9))), s(5));
+    }
+
+    // The tests below record synthetic pictures through the real encoder.
+
+    fn ffmpeg() -> PathBuf {
+        ffmpeg_sidecar::paths::ffmpeg_path()
+    }
+
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("snipclip-rec-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const W: u32 = 320;
+    const H: u32 = 180;
+
+    fn picture(frame: &mut Vec<u8>) -> Result<(), String> {
+        frame.clear();
+        frame.resize((W * H * 4) as usize, 200);
+        Ok(())
+    }
+
+    fn job(dir: &Dir, format: RecordFormat) -> Job {
+        Job {
+            width: W,
+            height: H,
+            fps: 30,
+            format,
+            system_audio: false,
+            stop: Arc::default(),
+            clock: Arc::default(),
+            ffmpeg: ffmpeg(),
+            out_dir: dir.0.clone(),
+            max_outage: Duration::from_millis(300),
+        }
+    }
+
+    /// Records until `ms` of real time after the start, or until it ends by itself.
+    fn run<C>(job: Job, ms: u64, capture: C) -> Result<Finished, String>
+    where
+        C: FnMut(&mut Vec<u8>) -> Result<(), String> + Send,
+    {
+        let stop = job.stop.clone();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            if let Ok(Ok(())) = rx.recv() {
+                thread::sleep(Duration::from_millis(ms));
+                stop.store(true, Ordering::SeqCst);
+            }
+        });
+        record(job, move || Ok(capture), &tx)
+    }
+
+    fn seconds(path: &Path) -> f64 {
+        crate::video_edit::media_info(&ffmpeg(), path).unwrap().seconds
+    }
+
+    fn leftovers(dir: &Dir) -> usize {
+        fs::read_dir(working_dir(&dir.0)).map(|d| d.count()).unwrap_or(0)
+    }
+
+    #[test]
+    fn the_video_is_as_long_as_the_recording() {
+        let dir = Dir::new("length");
+        let done = run(job(&dir, RecordFormat::Mp4), 1500, picture).unwrap();
+        assert_eq!(done.note, None);
+        assert!((1.35..1.65).contains(&seconds(&done.path)), "{}", seconds(&done.path));
+        assert_eq!(leftovers(&dir), 0);
+    }
+
+    #[test]
+    fn a_slow_computer_skips_pictures_but_keeps_the_length() {
+        let dir = Dir::new("slow");
+        let done = run(job(&dir, RecordFormat::Mp4), 1500, |f: &mut Vec<u8>| {
+            thread::sleep(Duration::from_millis(120));
+            picture(f)
+        })
+        .unwrap();
+        assert!((1.25..1.65).contains(&seconds(&done.path)), "{}", seconds(&done.path));
+    }
+
+    #[test]
+    fn a_capture_error_keeps_what_was_recorded_and_says_why_it_ended() {
+        let dir = Dir::new("error");
+        let mut n = 0;
+        let done = run(job(&dir, RecordFormat::Mp4), 10_000, move |f: &mut Vec<u8>| {
+            n += 1;
+            if n > 30 { Err("screen is locked".into()) } else { picture(f) }
+        })
+        .unwrap();
+        assert!(done.note.unwrap().contains("screen is locked"));
+        assert!(seconds(&done.path) > 0.7);
+    }
+
+    #[test]
+    fn a_short_outage_does_not_end_the_recording() {
+        let dir = Dir::new("outage");
+        let mut n = 0;
+        let done = run(job(&dir, RecordFormat::Mp4), 1200, move |f: &mut Vec<u8>| {
+            n += 1;
+            if (10..13).contains(&n) { Err("busy".into()) } else { picture(f) }
+        })
+        .unwrap();
+        assert_eq!(done.note, None);
+        assert!(seconds(&done.path) > 1.0);
+    }
+
+    #[test]
+    fn a_source_that_never_works_fails_the_start_and_leaves_nothing() {
+        let dir = Dir::new("nostart");
+        let err = run(job(&dir, RecordFormat::Mp4), 500, |_: &mut Vec<u8>| Err("no screen".into()));
+        assert_eq!(err, Err("no screen".into()));
+        assert_eq!(leftovers(&dir), 0);
+    }
+
+    #[test]
+    fn a_paused_stretch_is_left_out() {
+        let dir = Dir::new("pause");
+        let job = job(&dir, RecordFormat::Mp4);
+        let clock = job.clock.clone();
+        thread::spawn(move || {
+            while clock.lock().is_none() {
+                thread::sleep(Duration::from_millis(5));
+            }
+            thread::sleep(Duration::from_millis(500));
+            clock.lock().as_mut().unwrap().toggle_pause();
+            thread::sleep(Duration::from_millis(1000));
+            clock.lock().as_mut().unwrap().toggle_pause();
+        });
+        let done = run(job, 2000, picture).unwrap();
+        assert!((0.8..1.2).contains(&seconds(&done.path)), "{}", seconds(&done.path));
+    }
+
+    #[test]
+    fn a_gif_plays_at_the_recorded_speed() {
+        let dir = Dir::new("gif");
+        let done = run(job(&dir, RecordFormat::Gif), 1500, picture).unwrap();
+        assert_eq!(done.path.extension().unwrap(), "gif");
+        assert!((1.3..1.7).contains(&seconds(&done.path)), "{}", seconds(&done.path));
+    }
+
+    /// A folder as a crash leaves it: cut off mid-file, owned by a process that is gone.
+    fn crashed(dir: &Dir, name: &str) -> PathBuf {
+        let work = working_dir(&dir.0).join(work_name(name, 0));
+        fs::create_dir_all(&work).unwrap();
+        let video = work.join(WORK_VIDEO);
+        let made = run_helper(
+            ffmpeg_command(ffmpeg())
+                .args(["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=30"])
+                .args(["-t", "3", "-c:v", "libx264", "-f", "matroska", "-cluster_time_limit", "500"])
+                .arg(&video),
+        )
+        .unwrap();
+        assert!(made.status.success());
+        let bytes = fs::read(&video).unwrap();
+        fs::write(&video, &bytes[..bytes.len() * 2 / 3]).unwrap();
+        work
+    }
+
+    #[test]
+    fn an_interrupted_recording_is_recovered_with_its_sound() {
+        let dir = Dir::new("recover");
+        let work = crashed(&dir, "SnipClip_20261228_120000");
+        fs::write(work.join(WORK_AUDIO), vec![0u8; 48_000 * 8]).unwrap();
+        let found = recover(&ffmpeg(), &dir.0);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, dir.0.join("SnipClip_20261228_120000.mp4"));
+        let info = crate::video_edit::media_info(&ffmpeg(), &found[0].path).unwrap();
+        assert!(info.seconds > 1.0 && info.has_audio, "{info:?}");
+        assert_eq!(leftovers(&dir), 0);
+    }
+
+    #[test]
+    fn recovery_never_overwrites_and_ignores_the_recording_in_progress() {
+        let dir = Dir::new("recover2");
+        fs::write(dir.0.join("clip.mp4"), b"mine").unwrap();
+        crashed(&dir, "clip");
+        let live = working_dir(&dir.0).join(work_name("live", std::process::id()));
+        fs::create_dir_all(&live).unwrap();
+        fs::write(live.join(WORK_VIDEO), b"data").unwrap();
+        let found = recover(&ffmpeg(), &dir.0);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, dir.0.join("clip_2.mp4"));
+        assert_eq!(fs::read(dir.0.join("clip.mp4")).unwrap(), b"mine");
+        assert!(live.join(WORK_VIDEO).is_file());
+    }
+
+    #[test]
+    fn an_unconvertible_recording_is_kept_as_it_is() {
+        let dir = Dir::new("junk");
+        let work = working_dir(&dir.0).join(work_name("odd", 0));
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join(WORK_VIDEO), b"not a video at all").unwrap();
+        let found = recover(&ffmpeg(), &dir.0);
+        assert_eq!(found[0].path, dir.0.join("odd.mkv"));
+        assert_eq!(fs::read(&found[0].path).unwrap(), b"not a video at all");
     }
 }

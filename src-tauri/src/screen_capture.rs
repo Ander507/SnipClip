@@ -17,13 +17,15 @@ pub struct RegionCapturer {
 }
 
 impl RegionCapturer {
-    pub fn new(x: i32, y: i32, width: u32, height: u32) -> Result<Self, String> {
+    pub fn new(x: i32, y: i32, width: u32, height: u32, cursor: bool) -> Result<Self, String> {
         if width < 2 || height < 2 {
             return Err("recording region too small".into());
         }
 
         #[cfg(windows)]
-        let inner = windows_impl::GdiRegionCapturer::new(x, y, width, height)?;
+        let inner = windows_impl::GdiRegionCapturer::new(x, y, width, height, cursor)?;
+        #[cfg(not(windows))]
+        let _ = cursor;
         #[cfg(not(windows))]
         let inner = fallback::XcapRegionCapturer::new(x, y, width, height);
 
@@ -47,19 +49,23 @@ impl RegionCapturer {
         self.inner.capture_into(dest)
     }
 
-    /// Captures one frame as an `RgbaImage`, for the GIF encoder.
+    /// Captures one frame as an `RgbaImage`, for screenshots.
     pub fn capture_rgba(&mut self, scratch: &mut Vec<u8>) -> Result<image::RgbaImage, String> {
         self.capture_into(scratch)?;
-        let mut rgba = vec![0u8; scratch.len()];
-        for (src, dst) in scratch.chunks_exact(4).zip(rgba.chunks_exact_mut(4)) {
-            dst[0] = src[2];
-            dst[1] = src[1];
-            dst[2] = src[0];
-            dst[3] = 255;
-        }
-        image::RgbaImage::from_raw(self.width, self.height, rgba)
-            .ok_or_else(|| "captured frame had an unexpected size".to_string())
+        bgra_to_rgba(self.width, self.height, scratch)
     }
+}
+
+pub fn bgra_to_rgba(width: u32, height: u32, bgra: &[u8]) -> Result<image::RgbaImage, String> {
+    let mut rgba = vec![0u8; bgra.len()];
+    for (src, dst) in bgra.chunks_exact(4).zip(rgba.chunks_exact_mut(4)) {
+        dst[0] = src[2];
+        dst[1] = src[1];
+        dst[2] = src[0];
+        dst[3] = 255;
+    }
+    image::RgbaImage::from_raw(width, height, rgba)
+        .ok_or_else(|| "captured frame had an unexpected size".to_string())
 }
 
 #[cfg(windows)]
@@ -68,6 +74,9 @@ mod windows_impl {
         BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
         SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HBITMAP,
         HDC, HGDIOBJ, SRCCOPY,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO,
     };
 
     pub struct GdiRegionCapturer {
@@ -80,10 +89,17 @@ mod windows_impl {
         y: i32,
         width: u32,
         height: u32,
+        cursor: bool,
     }
 
     impl GdiRegionCapturer {
-        pub fn new(x: i32, y: i32, width: u32, height: u32) -> Result<Self, String> {
+        pub fn new(
+            x: i32,
+            y: i32,
+            width: u32,
+            height: u32,
+            cursor: bool,
+        ) -> Result<Self, String> {
             unsafe {
                 let screen_dc = GetDC(None);
                 if screen_dc.is_invalid() {
@@ -135,8 +151,40 @@ mod windows_impl {
                     y,
                     width,
                     height,
+                    cursor,
                 })
             }
+        }
+
+        /// A screen blit never contains the pointer, so it is drawn on top.
+        unsafe fn draw_cursor(&self) {
+            let mut info = CURSORINFO {
+                cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetCursorInfo(&mut info).is_err() || info.flags != CURSOR_SHOWING {
+                return;
+            }
+            let mut icon = ICONINFO::default();
+            if GetIconInfo(info.hCursor.into(), &mut icon).is_err() {
+                return;
+            }
+            // GetIconInfo hands over copies of both bitmaps
+            let _ = DeleteObject(icon.hbmMask.into());
+            if !icon.hbmColor.is_invalid() {
+                let _ = DeleteObject(icon.hbmColor.into());
+            }
+            let _ = DrawIconEx(
+                self.mem_dc,
+                info.ptScreenPos.x - self.x - icon.xHotspot as i32,
+                info.ptScreenPos.y - self.y - icon.yHotspot as i32,
+                info.hCursor.into(),
+                0,
+                0,
+                0,
+                None,
+                DI_NORMAL,
+            );
         }
 
         pub fn capture_into(&mut self, dest: &mut Vec<u8>) -> Result<(), String> {
@@ -155,6 +203,9 @@ mod windows_impl {
                     SRCCOPY | CAPTUREBLT,
                 )
                 .map_err(|e| format!("screen blit failed: {e}"))?;
+                if self.cursor {
+                    self.draw_cursor();
+                }
 
                 let len = (self.width as usize) * (self.height as usize) * 4;
                 std::ptr::copy_nonoverlapping(self.bits, dest.as_mut_ptr(), len);

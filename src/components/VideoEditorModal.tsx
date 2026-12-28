@@ -21,10 +21,13 @@ export interface VideoEditorSession {
   height: number;
   vaultId?: number | null;
   isDraft?: boolean;
+  note?: string | null;
 }
 
 interface Props {
   session: VideoEditorSession;
+  /** Playable path, or null while it is being prepared. */
+  source: string | null;
   busy?: boolean;
   error?: string | null;
   onSave: (opts: {
@@ -33,6 +36,8 @@ interface Props {
     endSec: number;
     crop: CropParams | null;
     muteAudio: boolean;
+    /** Nothing was edited, so the original can be used as it is. */
+    unchanged: boolean;
   }) => void | Promise<void>;
   onDiscard: () => void | Promise<void>;
   onClose: () => void | Promise<void>;
@@ -47,6 +52,7 @@ function formatTime(sec: number) {
 
 export function VideoEditorModal({
   session,
+  source,
   busy = false,
   error = null,
   onSave,
@@ -57,6 +63,7 @@ export function VideoEditorModal({
   const trackRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
 
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [duration, setDuration] = useState(0);
   const [current, setCurrent] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -73,7 +80,7 @@ export function VideoEditorModal({
     | { kind: "se"; startX: number; startY: number; orig: typeof crop }
   >(null);
 
-  const src = convertFileSrc(session.filePath);
+  const src = source ? convertFileSrc(source) : undefined;
   const isGifSource = session.filePath.toLowerCase().endsWith(".gif");
 
   useEffect(() => {
@@ -243,9 +250,6 @@ export function VideoEditorModal({
   }
 
   async function handleSave() {
-    const v = videoRef.current;
-    const vw = v?.videoWidth || session.width;
-    let vh = v?.videoHeight || session.height;
     const end = outPoint > inPoint ? outPoint : duration;
     let cropParams: CropParams | null = null;
     if (cropEnabled) {
@@ -255,7 +259,6 @@ export function VideoEditorModal({
         width: Math.max(2, crop.width - (crop.width % 2)),
         height: Math.max(2, crop.height - (crop.height % 2)),
       };
-      vh = cropParams.height;
     }
     await onSave({
       outputFormat,
@@ -263,9 +266,13 @@ export function VideoEditorModal({
       endSec: end,
       crop: cropParams,
       muteAudio: muteAudio || outputFormat === "gif",
+      unchanged:
+        inPoint < 0.01 &&
+        end >= duration - 0.05 &&
+        !cropParams &&
+        !muteAudio &&
+        outputFormat === (isGifSource ? "gif" : "mp4"),
     });
-    void vw;
-    void vh;
   }
 
   const inPct = duration > 0 ? (inPoint / duration) * 100 : 0;
@@ -304,6 +311,12 @@ export function VideoEditorModal({
           ref={stageRef}
           className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-lg border border-line bg-inset"
         >
+          {!source && !error && (
+            <span className="absolute inline-flex items-center gap-2 text-[12px] text-fg-muted">
+              <Loader2 size={14} className="animate-spin" />
+              Preparing preview
+            </span>
+          )}
           <video
             ref={videoRef}
             src={src}
@@ -447,20 +460,59 @@ export function VideoEditorModal({
           />
         </div>
 
+        {session.note && (
+          <p className="rounded-md border border-line bg-raised px-3 py-2 text-[12px] text-fg-secondary">
+            {session.note}
+          </p>
+        )}
         {error && (
-          <p className="rounded-md bg-red-900/40 px-3 py-2 text-[12px] text-red-200">{error}</p>
+          <p role="alert" className="rounded-md bg-red-900/40 px-3 py-2 text-[12px] text-red-200">{error}</p>
         )}
 
-        <div className="flex items-center justify-between gap-3 border-t border-line pt-3">
-          <button
-            type="button"
-            className="inline-flex items-center gap-1.5 rounded-md border border-line px-3 py-2 text-[12px] text-danger transition hover:bg-hover disabled:opacity-50"
-            onClick={() => void onDiscard()}
-            disabled={busy}
-          >
-            <Trash2 size={14} />
-            Discard
-          </button>
+        <div className="flex items-center gap-3 border-t border-line pt-3">
+          {confirmDiscard ? (
+            <>
+              <span className="text-[12px] text-fg-secondary">Move this clip to the Recycle Bin?</span>
+              <button
+                type="button"
+                autoFocus
+                className="rounded-md border border-line px-3 py-2 text-[12px] text-fg-secondary transition hover:bg-hover disabled:opacity-50"
+                onClick={() => setConfirmDiscard(false)}
+                disabled={busy}
+              >
+                Keep it
+              </button>
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 rounded-md border border-line px-3 py-2 text-[12px] text-danger transition hover:bg-hover disabled:opacity-50"
+                onClick={() => {
+                  // Windows cannot move a file that is still being played
+                  const v = videoRef.current;
+                  v?.pause();
+                  v?.removeAttribute("src");
+                  v?.load();
+                  void onDiscard();
+                }}
+                disabled={busy}
+              >
+                <Trash2 size={14} />
+                Move to Recycle Bin
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="inline-flex items-center gap-1.5 rounded-md border border-line px-3 py-2 text-[12px] text-danger transition hover:bg-hover disabled:opacity-50"
+              onClick={() => setConfirmDiscard(true)}
+              disabled={busy}
+            >
+              <Trash2 size={14} />
+              Discard
+            </button>
+          )}
+          <span className="ml-auto text-[12px] text-fg-muted">
+            {session.isDraft && session.vaultId ? "Already saved in your library" : null}
+          </span>
           <button
             type="button"
             className="inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-2 text-[12px] font-semibold text-accent-fg transition hover:opacity-90 disabled:opacity-50"

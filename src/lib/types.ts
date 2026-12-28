@@ -77,6 +77,8 @@ export interface AppSettings {
   snipDelayEnabled: boolean;
   /** Milliseconds to wait before snip overlay (default 3000). */
   snipDelayMs: number;
+  /** Show the mouse pointer in screen recordings. */
+  recordCursor: boolean;
   /** Ordered library tab ids that are visible in the sidebar. */
   sidebarTabs: string[];
   /** When true, plain text copies are auto-translated (network). Off by default. */
@@ -151,6 +153,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   ignoreList: [],
   snipDelayEnabled: false,
   snipDelayMs: 3000,
+  recordCursor: true,
   sidebarTabs: ["all", "text", "images", "screenshots", "videos", "math", "links", "pinned"],
   autoTranslateEnabled: false,
   autoTranslateTargetLang: "en",

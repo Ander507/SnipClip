@@ -187,7 +187,7 @@ pub fn capture_region_rgba(x: i32, y: i32, width: u32, height: u32) -> Result<Rg
 
     #[cfg(windows)]
     {
-        if let Ok(mut capturer) = crate::screen_capture::RegionCapturer::new(x, y, width, height) {
+        if let Ok(mut capturer) = crate::screen_capture::RegionCapturer::new(x, y, width, height, false) {
             let mut scratch = vec![0u8; capturer.frame_bytes()];
             if let Ok(img) = capturer.capture_rgba(&mut scratch) {
                 return Ok(img);

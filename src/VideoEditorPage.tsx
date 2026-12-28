@@ -7,6 +7,7 @@ import {
   processVideoClip,
   saveProcessedRecording,
   videoEditorReady,
+  videoEditorSource,
   type VideoEditorPayload,
 } from "./lib/api";
 import { useThemeSync } from "./lib/themeSync";
@@ -15,7 +16,22 @@ export function VideoEditorPage() {
   const [session, setSession] = useState<VideoEditorPayload | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [source, setSource] = useState<string | null>(null);
   useThemeSync();
+
+  // GIFs are played from a video copy, which takes a moment to make
+  const filePath = session?.filePath;
+  useEffect(() => {
+    setSource(null);
+    if (!filePath) return;
+    let current = true;
+    void videoEditorSource(filePath)
+      .then((path) => current && setSource(path))
+      .catch((err) => current && setError(String(err)));
+    return () => {
+      current = false;
+    };
+  }, [filePath]);
 
   useEffect(() => {
     document.documentElement.classList.add("video-editor-mode");
@@ -53,19 +69,22 @@ export function VideoEditorPage() {
     endSec: number;
     crop: { x: number; y: number; width: number; height: number } | null;
     muteAudio: boolean;
+    unchanged: boolean;
   }) {
     if (!session) return;
     setBusy(true);
     setError(null);
     try {
-      const outPath = await processVideoClip({
-        inputPath: session.filePath,
-        outputFormat: opts.outputFormat,
-        startSec: opts.startSec,
-        endSec: opts.endSec,
-        crop: opts.crop,
-        muteAudio: opts.muteAudio,
-      });
+      const outPath = opts.unchanged
+        ? session.filePath
+        : await processVideoClip({
+            inputPath: session.filePath,
+            outputFormat: opts.outputFormat,
+            startSec: opts.startSec,
+            endSec: opts.endSec,
+            crop: opts.crop,
+            muteAudio: opts.muteAudio,
+          });
       const cropW = opts.crop?.width ?? session.width;
       const cropH = opts.crop?.height ?? session.height;
       await saveProcessedRecording({
@@ -98,11 +117,8 @@ export function VideoEditorPage() {
   }
 
   async function handleClose() {
+    // the recording is already in the library, so closing never loses anything
     if (busy) return;
-    if (session?.isDraft) {
-      await handleDiscard();
-      return;
-    }
     await closeVideoEditor();
     setSession(null);
   }
@@ -113,13 +129,9 @@ export function VideoEditorPage() {
 
   return (
     <VideoEditorModal
-      session={{
-        filePath: session.filePath,
-        width: session.width,
-        height: session.height,
-        vaultId: session.vaultId,
-        isDraft: session.isDraft,
-      }}
+      key={session.filePath}
+      session={session}
+      source={source}
       busy={busy}
       error={error}
       onSave={handleSave}

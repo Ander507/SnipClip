@@ -19,7 +19,12 @@
 - [x] 1. Safe data: backup, restore, startup recovery, schema version, single instance (V2, V3, B4, P1, B20). `src-tauri/src/backup.rs`, `src/components/BackupSettings.tsx`. 102 Rust tests pass.
 - [x] 2. Vault: V1, U5, U6, B23. The library file is encrypted at all times. `src-tauri/src/password.rs`, `vault.rs`, `vendor/libsqlite3-sys`, `src/components/VaultPasswordSettings.tsx`. 111 Rust tests pass; set, crash, unlock, "Not now", remove and old `.enc` conversion were checked in the real app on a test profile.
 - [x] Extra: long unbroken text froze the window (AUDIT T1, in the public v1.8.1)
-- [ ] 3. Recordings: R1, R2, R3, P9, P10, S5
+- [x] 3. Recordings: R1, R2, R3, P9, P10, P11, P12, S4, and S5 (ffmpeg job object, old replay footage cleaned at startup)
+  - Decision (2026-12-28): no v1.8.2. Everything ships as the full V2, with much better UX and UI.
+  - Recorded into `Videos/SnipClip/_working`, finished on stop, on quit, or at the next start after a crash
+  - Checked in the real app: close keeps it, GIF opens in the editor, new selection stops it, crash recovery, quit
+  - Not checked: Discard to the Recycle Bin in the app, AMD and Intel encoders, unplugging a headset for real, full-screen 1440p/4K load, pointer visible in the picture
+  - Explorer crashed once (2026-12-28 20:27:44, `CoreMessaging.dll` 0xc000027b) during the first app test, right as a GIF stopped and the editor opened. Same crash on 23 and 25 December, before this work. Not reproduced in a second run. Cause unknown: watch for it. Ask the user before running the app on their PC
 - [ ] 4. Clipboard capture: S1, P2, P3
 
 Known limits of step 1: folders under `backups` are never deleted automatically, and restoring an encrypted backup through the UI is covered by backend tests only.

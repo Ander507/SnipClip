@@ -484,8 +484,20 @@ export function pauseRegionRecording(): Promise<boolean> {
   return invoke("pause_region_recording");
 }
 
-export function stopRegionRecording(): Promise<string> {
+export interface StoppedRecording {
+  filePath: string;
+  /** Why it ended early, or what is missing. */
+  note: string | null;
+}
+
+/** Stops, saves to the library and opens the editor. */
+export function stopRegionRecording(): Promise<StoppedRecording> {
   return invoke("stop_region_recording");
+}
+
+/** What the editor should play: the file itself, or a video copy of a GIF. */
+export function videoEditorSource(path: string): Promise<string> {
+  return invoke("video_editor_source", { path });
 }
 
 export interface FinalizeRecordingResult {
@@ -494,15 +506,6 @@ export interface FinalizeRecordingResult {
   width: number;
   height: number;
   item: ClipboardItem;
-}
-
-export function finalizeRecording(
-  filePath: string,
-  format: string,
-  width: number,
-  height: number
-): Promise<FinalizeRecordingResult> {
-  return invoke("finalize_recording", { filePath, format, width, height });
 }
 
 export interface CropParams {
@@ -517,7 +520,9 @@ export interface VideoEditorPayload {
   width: number;
   height: number;
   vaultId?: number | null;
+  /** Just recorded: saving an edit replaces the original. */
   isDraft?: boolean;
+  note?: string | null;
 }
 
 export function processVideoClip(args: {

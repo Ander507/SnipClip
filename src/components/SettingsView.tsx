@@ -23,6 +23,7 @@ import {
   Type,
   AppWindow,
   Timer,
+  Video,
   Sparkles,
   PanelBottom,
   ExternalLink,
@@ -318,6 +319,12 @@ const SETTINGS_SECTIONS = [
     keywords: "stealth snip delay wait overlay switch apps capture seconds",
   },
   {
+    id: "recording",
+    label: "Screen recording",
+    icon: Video,
+    keywords: "record video gif mouse pointer cursor",
+  },
+  {
     id: "clipboard-extras",
     label: "Clipboard extras",
     icon: Sparkles,
@@ -403,6 +410,7 @@ function isDirty(a: AppSettings, b: AppSettings) {
     a.ignoreList.join("\0") !== b.ignoreList.join("\0") ||
     a.snipDelayEnabled !== b.snipDelayEnabled ||
     a.snipDelayMs !== b.snipDelayMs ||
+    a.recordCursor !== b.recordCursor ||
     JSON.stringify(a.sidebarTabs ?? []) !== JSON.stringify(b.sidebarTabs ?? []) ||
     a.autoTranslateEnabled !== b.autoTranslateEnabled ||
     a.autoTranslateTargetLang !== b.autoTranslateTargetLang ||
@@ -1953,6 +1961,22 @@ export function SettingsView({
               />
             </div>
           )}
+        </SettingsSection>
+
+        <SettingsSection id="recording" query={search}>
+          <SectionHeading icon={Video} title="Screen recording" />
+          <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-line bg-raised px-4 py-3">
+            <div className="min-w-0">
+              <span className="block text-[13px] text-fg-secondary">Show the mouse pointer</span>
+              <span className="text-[11px] text-fg-muted">
+                Draws your pointer in MP4 and GIF recordings.
+              </span>
+            </div>
+            <Switch
+              checked={draft.recordCursor}
+              onChange={(v) => setDraft((prev) => (prev ? { ...prev, recordCursor: v } : prev))}
+            />
+          </label>
         </SettingsSection>
 
         <SettingsSection id="clipboard-extras" query={search}>

@@ -1,9 +1,7 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { RecordControls, type RecordFormat } from "./components/RecordControls";
+import { RecordControls } from "./components/RecordControls";
 import {
-  finalizeRecording,
   hideRecorderBar,
   recorderBarReady,
   type RecorderBarPayload,
@@ -61,26 +59,6 @@ export function RecorderBarPage() {
     };
   }, []);
 
-  async function handleStopped(
-    filePath: string,
-    format: RecordFormat,
-    width: number,
-    height: number
-  ) {
-    try {
-      await finalizeRecording(filePath, format, width, height);
-      setPayload(null);
-    } catch (err) {
-      // The bar is already hidden at this point and the payload used to be cleared first, so
-      // this error was never shown anywhere. Bring the bar back to say what went wrong.
-      console.error(err);
-      setError(`Recording was saved to ${filePath}, but adding it to the vault failed: ${String(err)}`);
-      await getCurrentWindow().show().catch(() => undefined);
-    }
-    // Do not closeSnipper here — snippers were already parked when the bar opened.
-    // A late close after finalize was racing and killing the next snip overlay.
-  }
-
   if (!payload && !error) {
     return <div className="h-full w-full bg-transparent" />;
   }
@@ -113,7 +91,7 @@ export function RecorderBarPage() {
             payload.format === "mp4" || payload.format === "gif" ? payload.format : undefined
           }
           fps={payload.fps}
-          onStopped={(path, fmt, w, h) => void handleStopped(path, fmt, w, h)}
+          onStopped={() => setPayload(null)}
           onError={(msg) => setError(msg)}
         />
       ) : null}
