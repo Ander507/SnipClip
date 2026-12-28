@@ -861,8 +861,14 @@ fn concat_input(group: &[u64]) -> String {
     format!("concat:{}", names.join("|"))
 }
 
+/// How much to save: what was asked for, or everything the buffer is meant to hold.
+fn clip_seconds(asked: Option<u32>, buffer: u32) -> u32 {
+    asked.map_or(buffer, |s| s.max(MIN_SECONDS).min(buffer))
+}
+
 /// Blocking: waits up to ~2.5 s for the current segment to close, then writes the mp4.
-pub fn save_clip() -> Result<SavedClip, String> {
+/// `asked` keeps only the last so many seconds; `None` saves the whole buffer.
+pub fn save_clip(asked: Option<u32>) -> Result<SavedClip, String> {
     use std::ffi::OsString;
 
     let (dir, shared, seconds) = {
@@ -870,7 +876,11 @@ pub fn save_clip() -> Result<SavedClip, String> {
         let r = guard
             .as_ref()
             .ok_or_else(|| "Instant replay is off — enable it in Settings".to_string())?;
-        (r.dir.clone(), r.shared.clone(), r.config.seconds)
+        (
+            r.dir.clone(),
+            r.shared.clone(),
+            clip_seconds(asked, r.config.seconds),
+        )
     };
     if !shared.status.lock().running {
         return Err("Instant replay isn't running yet".into());
@@ -1009,6 +1019,14 @@ mod tests {
         assert_eq!(segment_index(&segment_name(42)), Some(42));
         assert_eq!(segment_index("list.csv"), None);
         assert_eq!(segment_index("s_abc.ts"), None);
+    }
+
+    #[test]
+    fn a_clip_can_be_shorter_than_the_buffer_but_never_longer() {
+        assert_eq!(clip_seconds(None, 60), 60);
+        assert_eq!(clip_seconds(Some(15), 60), 15);
+        assert_eq!(clip_seconds(Some(600), 60), 60);
+        assert_eq!(clip_seconds(Some(0), 60), MIN_SECONDS);
     }
 
     #[test]

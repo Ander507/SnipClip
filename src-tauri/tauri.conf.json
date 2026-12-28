@@ -25,7 +25,7 @@
         "center": true,
         "resizable": true,
         "visible": true,
-        "backgroundColor": "#202020"
+        "backgroundColor": "#1e2021"
       },
       {
         "label": "snipper",
@@ -108,7 +108,7 @@
         "resizable": true,
         "visible": false,
         "focus": true,
-        "backgroundColor": "#202020"
+        "backgroundColor": "#1e2021"
       },
       {
         "label": "replay_toast",

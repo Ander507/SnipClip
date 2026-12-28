@@ -32,8 +32,15 @@
   - Windows only: recording, instant replay, direct paste, text recognition. Hidden on Linux
   - Checked in WSL Ubuntu 24.04: full debug build, 132 unit tests, and the 4 Linux tests against a real X server and a private D-Bus session. 12 recording and video tests fail there because ffmpeg is not installed
   - Not checked: the app running on a Linux desktop, real GNOME or KDE portals, the deb and AppImage packages, the new GitHub workflow (nothing is pushed)
-- [ ] 6. New look and logo. **Waiting for the owner's choice** (asked 2026-12-28): looks 1 Light table, 2 Timeline, 3 Split view; logos A Corners, B Paperclip, C Copies. Canvas: https://claude.ai/artifact/2jZShpQMvKdEz7syBdUiqt
-- [ ] 7. Docs: README is wrong about Linux, "Nothing leaves the machine" and `Alt+C`
+- [x] 6. New look and logo. The owner chose logo C and all three looks (2026-12-28)
+  - Logo: `docs/brand/`. All app icons come from `docs/brand/icon.svg` with `npx tauri icon`; `public/icon.png` and `favicon.png` are smaller copies
+  - Views: Split (default), Wall, Timeline, and Cards (the V1 list). `src/lib/viewLayout.ts` places the tiles, `src/components/views/` draws them. The dock always uses Cards
+  - Themes: Graphite is the new default, Light table and Night blue are new in the gallery. New installs get the mint accent; a saved accent is kept
+  - Timeline's strip saves the chosen length: `save_replay_clip` takes `seconds`
+  - Popup: one line per clip, Ctrl or Alt with 1-9 pastes
+  - Checked: `scripts/ui_check.py` 36 of 36, 146 Rust tests, 76 detect-fixtures. Not checked: the running app, so saving a shorter replay clip with real footage is untested
+- [x] 7. README corrected for Linux, network use and shortcuts
+  - Pictures of the app use the default theme or OLED Black (owner's wish). `docs/vault.png` still shows V1: replace it with a real screenshot at the end
 
 Known limits of step 1: folders under `backups` are never deleted automatically, and restoring an encrypted backup through the UI is covered by backend tests only.
 

@@ -148,7 +148,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   lastCleanup: 0,
   launchAtStartup: false,
   themeMode: "dark",
-  accentColor: "cyan",
+  accentColor: "mint",
   themeUseCustom: false,
   themeCustom: null,
   themeGlassmorphic: false,

@@ -405,7 +405,7 @@ fn read_theme_file(path: &Path) -> Result<String, String> {
 }
 
 /// Paint the opaque windows with the theme's app colour so the native background matches
-/// the webview — no grey #202020 flash for light / custom themes, and glass panels sit on
+/// the webview — no grey #1e2021 flash for light / custom themes, and glass panels sit on
 /// the right colour instead of the config default. Also applies the main window's
 /// Mica / Acrylic backdrop (Windows only); re-run on OS theme changes so "system" follows live.
 pub fn sync_window_backgrounds(app: &AppHandle, settings: &crate::db::AppSettings) {
@@ -419,7 +419,7 @@ pub fn sync_window_backgrounds(app: &AppHandle, settings: &crate::db::AppSetting
             .is_some_and(|t| t == tauri::Theme::Light),
         _ => false,
     };
-    let preset = if light { "#f3f3f3" } else { "#202020" };
+    let preset = if light { "#f3f3f3" } else { "#1e2021" };
     let custom = if settings.theme_use_custom {
         settings
             .theme_custom

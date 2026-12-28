@@ -5,6 +5,7 @@ export type ThemePreference = ThemeMode | "system";
 export type ThemeBackdrop = "none" | "mica" | "acrylic";
 
 export type PresetAccent =
+  | "mint"
   | "cyan"
   | "blue"
   | "indigo"
@@ -18,6 +19,7 @@ export type PresetAccent =
 export type AccentColor = PresetAccent | `#${string}`;
 
 export const ACCENTS: { id: PresetAccent; label: string; hex: string }[] = [
+  { id: "mint", label: "Mint", hex: "#5fe0bd" },
   { id: "cyan", label: "Cyan", hex: "#00e8c6" },
   { id: "blue", label: "Blue", hex: "#60a5fa" },
   { id: "indigo", label: "Indigo", hex: "#818cf8" },
@@ -110,19 +112,19 @@ export const THEME_TOKEN_GROUPS: {
 type BaseColors = Omit<ThemeCustomColors, "accent" | "accentFg">;
 
 const DARK_BASE: BaseColors = {
-  app: "#202020",
-  raised: "#191919",
-  hover: "#2d2d2d",
-  muted: "#252525",
-  inset: "#121212",
-  line: "#2d2d2d",
-  lineStrong: "#3d3d3d",
-  fg: "#ffffff",
-  fgSecondary: "#eeeeee",
-  fgMuted: "#777777",
-  fgFaint: "#666666",
-  danger: "#ff6b6b",
-  scroll: "#3d3d3d",
+  app: "#1e2021",
+  raised: "#26292a",
+  hover: "#303435",
+  muted: "#2b2f30",
+  inset: "#191b1c",
+  line: "#3b4041",
+  lineStrong: "#525859",
+  fg: "#eff2f1",
+  fgSecondary: "#d8dddb",
+  fgMuted: "#abb4b2",
+  fgFaint: "#8f9896",
+  danger: "#ff7a70",
+  scroll: "#525859",
 };
 
 const LIGHT_BASE: BaseColors = {
@@ -136,7 +138,7 @@ const LIGHT_BASE: BaseColors = {
   fg: "#1a1a1a",
   fgSecondary: "#2a2a2a",
   fgMuted: "#6b6b6b",
-  fgFaint: "#8a8a8a",
+  fgFaint: "#707070",
   danger: "#d13438",
   scroll: "#c4c4c4",
 };
@@ -224,7 +226,7 @@ export function normalizeThemeMode(value: string | undefined): ThemePreference {
 export function normalizeAccent(value: string | undefined): AccentColor {
   if (isHexColor(value)) return value.toLowerCase() as AccentColor;
   const preset = ACCENTS.find((a) => a.id === value);
-  return preset ? preset.id : "cyan";
+  return preset ? preset.id : "mint";
 }
 
 export function normalizeBackdrop(value: string | undefined): ThemeBackdrop {
@@ -264,7 +266,49 @@ export interface ThemePreset {
 }
 
 export const THEME_PRESETS: ThemePreset[] = [
-  { id: "default-dark", name: "SnipClip Dark", mode: "dark", accent: "cyan", colors: null },
+  { id: "default-dark", name: "Graphite", mode: "dark", accent: "mint", colors: null },
+  {
+    id: "light-table",
+    name: "Light table",
+    mode: "light",
+    accent: "#c9261a",
+    colors: {
+      app: "#dfe5e8",
+      raised: "#ffffff",
+      hover: "#eef2f4",
+      muted: "#e9eef0",
+      inset: "#f6f8f9",
+      line: "#c3cdd2",
+      lineStrong: "#9fadb4",
+      fg: "#16191b",
+      fgSecondary: "#2b3134",
+      fgMuted: "#4f5a61",
+      fgFaint: "#59646b",
+      danger: "#a81d13",
+      scroll: "#a9b5bb",
+    },
+  },
+  {
+    id: "night-blue",
+    name: "Night blue",
+    mode: "dark",
+    accent: "#ffd23f",
+    colors: {
+      app: "#101d3a",
+      raised: "#1b2b50",
+      hover: "#253864",
+      muted: "#203158",
+      inset: "#0c1730",
+      line: "#33466f",
+      lineStrong: "#4a5f8c",
+      fg: "#f3f6ff",
+      fgSecondary: "#dbe3f7",
+      fgMuted: "#b3c0de",
+      fgFaint: "#93a2c7",
+      danger: "#ff8a80",
+      scroll: "#4a5f8c",
+    },
+  },
   { id: "default-light", name: "SnipClip Light", mode: "light", accent: "blue", colors: null },
   {
     id: "oled",
@@ -507,7 +551,7 @@ export function applyTheme(
   const root = document.documentElement;
   const settings: ThemeApplyInput =
     typeof modeOrSettings === "string"
-      ? { themeMode: modeOrSettings, accentColor: accent ?? "cyan" }
+      ? { themeMode: modeOrSettings, accentColor: accent ?? "mint" }
       : modeOrSettings;
   lastApplied = settings;
   bindSystemListener();

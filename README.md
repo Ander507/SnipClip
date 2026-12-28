@@ -5,7 +5,7 @@ A tray app for clipboard history, screenshots, screen recording, OCR, and in-app
 > **Win+V is shit.** Windows 11 ships a clipboard history called `Win+V`. It caps at ~25 items, syncs to your Microsoft account, and shows only plain text and images. No search, no categories, no OCR, no screenshots, no recording, no editor, no command palette. SnipClip is the answer: a full capture studio that stays local, with none of that.
 
 <p align="center">
-  <img src="logo-source.png" alt="SnipClip logo" width="160" />
+  <img src="docs/brand/icon.svg" alt="SnipClip logo" width="160" />
 </p>
 
 <p align="center">
@@ -19,7 +19,7 @@ A tray app for clipboard history, screenshots, screen recording, OCR, and in-app
 <p align="center">
   <strong><a href="https://github.com/Ander507/SnipClip/releases/latest">Try the latest release</a></strong> (always <code>/releases/latest</code> — not an old v1 tag)<br/>
   Windows: prefer <strong>MSI</strong> or <strong>portable zip</strong> if SmartScreen nags · NSIS <code>.exe</code> also available<br/>
-  Windows only for now — Linux builds are paused
+  Released for Windows. Linux support is new in V2 and has no released build yet
 </p>
 
 > **Reviewers:** grab [Releases → Latest](https://github.com/Ander507/SnipClip/releases/latest). Use the **`.msi`** or **portable `.zip`** if Defender/SmartScreen blocks the NSIS setup. Release notes include VirusTotal + SHA-256.
@@ -32,7 +32,7 @@ AI coding assistants (Cursor) helped with under **20%** of the work — mostly b
 
 1. [Download the latest release](https://github.com/Ander507/SnipClip/releases/latest) (MSI, portable zip, or NSIS).
 2. SnipClip sits in the system tray - no window until you need it.
-3. Copy something. Press **`Ctrl+Shift+V`** for the full vault, or **`Ctrl+Shift+D`** / **`Alt+C`** for a Win+V-style clipboard popup.
+3. Copy something (all shortcuts below are the defaults and can be changed in Settings). Press **`Ctrl+Shift+V`** for the full vault, or **`Ctrl+Shift+D`** / **`Alt+C`** for a Win+V-style clipboard popup.
 4. Press **`Alt+C`** (or **`Ctrl+Shift+D`**) anywhere to pick a recent clip and paste.
 5. Press **`Ctrl+Shift+S`** to snip (hold **Shift** on release for OCR). In the editor: **`B`** = blur, **`R`** = blackout redact.
 6. Press **`Ctrl+Shift+R`** to record, then trim in the video editor.
@@ -82,7 +82,8 @@ In snip editor: `B` blur · `R` blackout redact · `Ctrl+Z` undo
 - **Clipboard vault + Win+V popup**: searchable history for text, links, code, math, images, and recordings in local SQLite. **`Ctrl+Shift+D`** or **`Alt+C`** opens a floating clipboard panel over any app — pin, clear all, click to paste.
 - **Multi-monitor capture + annotation**: one overlay per display; physical coordinates handle negative desktop origins, so a secondary screen with a negative position still crops correctly. Draw, highlight, blur, arrows, callouts. The overlay hides and parks off-screen before capture, then waits ~150 ms so DWM flushes the compositor. No translucent UI baked into the shot.
 - **Screen recording + in-app trim**: region MP4/GIF with optional Windows desktop audio, then in-app trim/crop/mute/export. Simple MP4 trims use stream-copy for near-instant cuts.
-- **OCR + math auto-solve**: copy text from any image using the built-in Windows Media OCR engine (no bundled model, so the binary stays small). Copy arithmetic and SnipClip evaluates it, puts the answer on your clipboard, and saves the line in the vault. `2×3÷4` becomes `6`.
+- **OCR + math auto-solve**: copy text from any image using the built-in Windows Media OCR engine (no bundled model, so the binary stays small). Copy arithmetic and SnipClip evaluates it, and saves the line with its answer (off by default; it never changes your clipboard). `2×3÷4` becomes `6`.
+- **Four library views**: Split (a list with a full preview beside it), Wall (everything as tiles), Timeline (grouped by when and where you copied, with a strip for saving any length of instant replay) and Cards (the V1 list). Switch at the top of the library. Arrow keys, `Enter`, `P` and `Delete` work in all of them.
 - **Customizable sidebar + keyboard shortcuts**: reorder or hide library tabs (All, Text, Images, Screenshots, Videos, Links, Pinned) in Settings. `1`-`7` switch tabs, `↑↓` move, `Enter` copy, `P` pin, `Delete` remove.
 - **Password-protected vault + backup**: set a password and your clips, screenshots and settings stay encrypted on disk, even while SnipClip runs. Recordings are separate video files and are not encrypted. Lose the password and it's gone; there is no recovery. Export the vault to a file, or restore one (applies on next launch).
 - **Tray-first**: global shortcuts, launch at login, signed updates, custom themes.
@@ -98,7 +99,7 @@ SnipClip is not a thin React wrapper. The UI is a small WebView; the heavy lifti
 
 I picked Tauri 2 and Rust over Electron because Electron drags a full Chromium and a Node runtime into every app, and a clipboard manager built on it ends up eating hundreds of MB of RAM. Tauri uses the OS WebView (WebView2 on Windows, WebKit on macOS and Linux) and does the native work in-process Rust, so the tray stays small and the capture threads are short-lived. The tradeoff is platform work: GDI, WASAPI, and the Windows Media OCR API are Windows-only. That's where the users are, and the Rust side already handles the vault and the UI cross-platform.
 
-I went with local SQLite and no cloud. Win+V syncs your clipboard to your Microsoft account. SnipClip keeps yours in a local WAL SQLite database under your OS app-data directory, with FTS5 for search. Nothing leaves the machine: no cloud, no account, no telemetry.
+I went with local SQLite and no cloud. Win+V syncs your clipboard to your Microsoft account. SnipClip keeps yours in a local WAL SQLite database under your OS app-data directory, with FTS5 for search. No cloud, no account, no telemetry. SnipClip only goes online for things you can see: checking for updates, downloading FFmpeg when it is missing, auto-translation (off by default) and searching for GIFs.
 
 ### Why Tauri + Rust (not Electron)
 
@@ -202,7 +203,7 @@ Published by [`.github/workflows/release.yml`](./.github/workflows/release.yml) 
 | Platform | Artifacts |
 |---|---|
 | **Windows** | **`.msi` (WiX)** · **portable `.zip`** · NSIS `.exe` · updater `latest.json` |
-| **Linux** | Paused for now — no prebuilt builds |
+| **Linux** | No released build yet. V2 can be built from source |
 | **macOS** | Not supported yet |
 
 If Windows Defender / SmartScreen nags on the NSIS `.exe`, use the **`.msi`** or unzip the **portable** build instead. Installers are unsigned community builds (no UPX / packers). See the latest [GitHub Release](https://github.com/Ander507/SnipClip/releases/latest) for VirusTotal + SHA-256.
@@ -227,7 +228,7 @@ Production build: `npm run tauri build`
 
 No environment variables or external database. FFmpeg is resolved/bundled via `ffmpeg-sidecar` for recording. The vault lives in your OS app-data directory.
 
-**Platform notes:** SnipClip is Windows-only for now (desktop-audio recording, OCR, GDI capture, multi-monitor overlays, direct paste). Linux builds are paused; the cross-platform code paths are still in the source for when they come back.
+**Platform notes:** Everything works on Windows. On Linux, V2 has clipboard history and screenshots; recording, instant replay, OCR and direct paste are Windows only and hidden there. On desktops without global shortcuts, bind `snipclip --popup` and `snipclip --snip` in the system settings.
 
 See [CHANGELOG.md](./CHANGELOG.md) for version history.
 

@@ -650,7 +650,7 @@ export function replayStatus(): Promise<ReplayStatus> {
   return invoke("replay_status");
 }
 
-/** Saves the last N seconds of the replay buffer as an mp4 and adds it to the vault. */
-export function saveReplayClip(): Promise<ClipboardItem> {
-  return invoke("save_replay_clip");
+/** Saves the end of the replay buffer as an mp4 and adds it to the vault: all of it, or the last `seconds`. */
+export function saveReplayClip(seconds?: number): Promise<ClipboardItem> {
+  return invoke("save_replay_clip", { seconds: seconds ?? null });
 }

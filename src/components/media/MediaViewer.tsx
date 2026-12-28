@@ -54,7 +54,7 @@ export interface MediaViewerProps {
  * text token to the dark preset (the accent stays the user's own) so token classes stay legible.
  */
 const CINEMA_VARS = (() => {
-  const dark = getPresetThemeColors("dark", "cyan");
+  const dark = getPresetThemeColors("dark", "mint");
   const vars: Record<string, string> = {};
   for (const key of Object.keys(THEME_CSS_VARS) as ThemeTokenKey[]) {
     if (key === "accent" || key === "accentFg") continue;

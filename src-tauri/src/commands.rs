@@ -1726,8 +1726,11 @@ pub fn replay_status() -> crate::replay::ReplayStatus {
 }
 
 #[tauri::command]
-pub async fn save_replay_clip(app: AppHandle) -> Result<ClipboardItem, String> {
-    tauri::async_runtime::spawn_blocking(move || save_replay_and_publish(&app))
+pub async fn save_replay_clip(
+    app: AppHandle,
+    seconds: Option<u32>,
+) -> Result<ClipboardItem, String> {
+    tauri::async_runtime::spawn_blocking(move || save_replay_and_publish(&app, seconds))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1735,13 +1738,16 @@ pub async fn save_replay_clip(app: AppHandle) -> Result<ClipboardItem, String> {
 /// Hotkey path: never blocks the shortcut handler, reports via sound + event.
 pub fn save_replay_in_background(app: AppHandle) {
     std::thread::spawn(move || {
-        if let Err(e) = save_replay_and_publish(&app) {
+        if let Err(e) = save_replay_and_publish(&app, None) {
             eprintln!("replay save failed: {e}");
         }
     });
 }
 
-fn save_replay_and_publish(app: &AppHandle) -> Result<ClipboardItem, String> {
+fn save_replay_and_publish(
+    app: &AppHandle,
+    seconds: Option<u32>,
+) -> Result<ClipboardItem, String> {
     // A second press while a save is running is a no-op, not an error chime + red toast.
     if crate::replay::is_saving() {
         return Err("Already saving a clip".into());
@@ -1755,7 +1761,7 @@ fn save_replay_and_publish(app: &AppHandle) -> Result<ClipboardItem, String> {
         crate::replay_toast::show(app, "saving", "Saving clip…", "");
     }
     let result: Result<ClipboardItem, String> = (|| {
-        let clip = crate::replay::save_clip()?;
+        let clip = crate::replay::save_clip(seconds)?;
         let path = clip.path.to_string_lossy().to_string();
         let file_name = clip
             .path

@@ -73,7 +73,7 @@ function SectionLabel({ children, className }: { children: ReactNode; className?
   return (
     <p
       className={clsx(
-        "px-1 text-[10px] font-medium uppercase tracking-wider text-fg-faint",
+        "px-2 pb-0.5 text-[12px] font-semibold text-fg-muted",
         className
       )}
     >
@@ -142,7 +142,6 @@ export function CommandPalette() {
   const atCursor = prefs.paletteAnchor === "cursor" && cursor !== null;
   const drag = useDragPosition(panelRef, prefs.paletteAnchor, shownAt);
   const placement = useCursorPlacement(panelRef, atCursor && !drag.pos ? cursor : null);
-  const cardWidth = prefs.paletteWidth - 24;
 
   /** Resolves to the results, or null when a newer search replaced this one or it failed. */
   const runSearch = useCallback((q: string): Promise<ClipboardItem[] | null> => {
@@ -497,8 +496,8 @@ export function CommandPalette() {
       void dismiss();
       return;
     }
-    // Alt+1..9 fires the Nth clip straight into the app you came from
-    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && /^Digit[1-9]$/.test(e.code)) {
+    // Ctrl or Alt with 1..9 fires the Nth clip straight into the app you came from
+    if (e.altKey !== e.ctrlKey && !e.metaKey && !e.shiftKey && /^Digit[1-9]$/.test(e.code)) {
       const index = Number(e.code.slice(5)) - 1;
       if (results[index]) {
         e.preventDefault();
@@ -563,7 +562,7 @@ export function CommandPalette() {
   // Same wording as the main window: Enter pastes only when a verified app is tracked
   const enterAction = directPaste && pasteTarget ? `paste into ${pasteTarget.name}` : "copy";
   const footerTitle =
-    "Enter paste · Ctrl+Enter copy · Ctrl+F search · Ctrl+P pin · Tab transform · Ctrl+Space pick · Esc close";
+    "Enter paste · Ctrl+Enter copy · Ctrl+1–9 paste that clip · Ctrl+F search · Ctrl+P pin · Tab transform · Ctrl+Space pick · Esc close";
   const footerHint = !directPaste
     ? "Enter copy · Ctrl+P pin · enable Direct paste in Settings"
     : tab === "gif"
@@ -749,7 +748,7 @@ export function CommandPalette() {
           )}
         </div>
 
-        <div ref={listRef} className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 pb-3 pt-1">
+        <div ref={listRef} className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-2 pt-1">
           {loading && results.length === 0 ? (
             <p className="px-1 py-4 text-center text-[12px] text-fg-muted">Loading…</p>
           ) : results.length === 0 ? (
@@ -769,7 +768,6 @@ export function CommandPalette() {
                   selected={index === selected}
                   pickOrder={picked.indexOf(item.id)}
                   showImages={prefs.paletteShowImages}
-                  cardWidth={cardWidth}
                   now={now}
                   onHover={() => setSelected(index)}
                   onClick={(e) => {

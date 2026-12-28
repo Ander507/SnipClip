@@ -47,6 +47,7 @@ import {
 } from "../lib/uiPrefs";
 import { Switch } from "./Switch";
 import { Segmented } from "./Segmented";
+import { LIBRARY_VIEWS } from "./ViewSwitch";
 import { ThemeGallery } from "./ThemeGallery";
 import { ColorPicker } from "./ColorPicker";
 import { TAB_ICON_CHOICES, tabIcon } from "./Sidebar";
@@ -1099,6 +1100,15 @@ export function SettingsView({
               />
             </div>
             <RowDivider />
+            <SettingRow label="Library view" hint="Also at the top of the library.">
+              <Segmented
+                aria-label="Library view"
+                value={draft.uiPrefs.libraryView}
+                options={LIBRARY_VIEWS.map((v) => ({ value: v.id, label: v.label }))}
+                onChange={(libraryView) => patchUi({ libraryView })}
+              />
+            </SettingRow>
+            <RowDivider />
             <SettingRow label="Density" hint="How much room each clip gets in the list.">
               <Segmented
                 aria-label="Density"
@@ -1171,8 +1181,7 @@ export function SettingsView({
               />
             </label>
             <RowDivider />
-            <SettingRow label="Images & Screenshots tabs" hint="Rows or a thumbnail grid.">
-              <Segmented
+            <SettingRow label="Images & Screenshots tabs" hint="Rows or a thumbnail grid, in the Cards view.">              <Segmented
                 aria-label="Image view"
                 value={draft.uiPrefs.imageView}
                 options={[
@@ -1182,7 +1191,9 @@ export function SettingsView({
                 onChange={(imageView) => patchUi({ imageView })}
               />
             </SettingRow>
-            {draft.uiPrefs.imageView === "grid" && (
+            {(draft.uiPrefs.libraryView === "wall" ||
+              draft.uiPrefs.libraryView === "timeline" ||
+              draft.uiPrefs.imageView === "grid") && (
               <>
                 <RowDivider />
                 <SettingRow label="Thumbnail size">

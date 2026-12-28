@@ -3,6 +3,7 @@
 export type Density = "compact" | "comfortable" | "spacious";
 export type BorderStrength = "subtle" | "normal" | "strong";
 export type SidebarPosition = "left" | "right";
+export type LibraryView = "split" | "wall" | "timeline" | "cards";
 export type ImageView = "list" | "grid";
 export type ThumbSize = "small" | "medium" | "large";
 export type PaletteAnchor = "bottom-right" | "bottom-center" | "center" | "cursor";
@@ -19,7 +20,9 @@ export interface UiPrefs {
   sidebarPosition: SidebarPosition;
   /** Icon-only sidebar. */
   sidebarCollapsed: boolean;
-  /** How the Images / Screenshots tabs lay out. */
+  /** How the library is laid out. */
+  libraryView: LibraryView;
+  /** How the Images / Screenshots tabs lay out in the Cards view. */
   imageView: ImageView;
   thumbSize: ThumbSize;
   paletteAnchor: PaletteAnchor;
@@ -41,7 +44,8 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   radius: 100,
   borderStrength: "normal",
   sidebarPosition: "left",
-  sidebarCollapsed: false,
+  sidebarCollapsed: true,
+  libraryView: "split",
   imageView: "grid",
   thumbSize: "medium",
   paletteAnchor: "bottom-right",
@@ -121,6 +125,11 @@ export function normalizeUiPrefs(raw: unknown): UiPrefs {
     borderStrength: pick(r.borderStrength, ["subtle", "normal", "strong"] as const, d.borderStrength),
     sidebarPosition: pick(r.sidebarPosition, ["left", "right"] as const, d.sidebarPosition),
     sidebarCollapsed: typeof r.sidebarCollapsed === "boolean" ? r.sidebarCollapsed : d.sidebarCollapsed,
+    libraryView: pick(
+      r.libraryView,
+      ["split", "wall", "timeline", "cards"] as const,
+      d.libraryView
+    ),
     imageView: pick(r.imageView, ["list", "grid"] as const, d.imageView),
     thumbSize: pick(r.thumbSize, ["small", "medium", "large"] as const, d.thumbSize),
     paletteAnchor: pick(

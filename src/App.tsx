@@ -5,8 +5,12 @@ import { ask, message } from "@tauri-apps/plugin-dialog";
 import { emit, listen } from "@tauri-apps/api/event";
 import { TitleBar } from "./components/TitleBar";
 import { Sidebar, LIBRARY_TABS } from "./components/Sidebar";
+import { ViewSwitch } from "./components/ViewSwitch";
 import { SearchBar } from "./components/SearchBar";
 import { ClipboardList } from "./components/ClipboardList";
+import { SplitView, TimelineView, WallView } from "./components/views/LibraryViews";
+import { ReplayStrip } from "./components/views/ReplayStrip";
+import type { ClipActions } from "./components/views/clipFacts";
 import { EmptyState } from "./components/EmptyState";
 import { MediaViewer } from "./components/media/MediaViewer";
 import { isImageItem, isVideoItem } from "./components/itemParts";
@@ -73,7 +77,7 @@ import {
 import { normalizeAppSettings } from "./lib/settings";
 import type { UiPrefs } from "./lib/uiPrefs";
 import { forgetThumbnails } from "./lib/thumbnails";
-import type { ImageView } from "./lib/uiPrefs";
+import type { ImageView, LibraryView } from "./lib/uiPrefs";
 import { itemMatchesCategory, itemMatchesSearch } from "./lib/search";
 import { useStatusToast } from "./lib/useStatusToast";
 import { parseTranslatedContent } from "./lib/translatedContent";
@@ -166,6 +170,21 @@ function App() {
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [ocrAvailable, setOcrAvailable] = useState(false);
   // Settings previews layout prefs (sidebar side, icons…) before they're saved
+  const clipHandlers = useRef<ClipActions | null>(null);
+  const [clipActions] = useState<ClipActions>(() => ({
+    select: (id) => clipHandlers.current?.select(id),
+    primary: (id) => clipHandlers.current?.primary(id),
+    copy: (id) => clipHandlers.current?.copy(id),
+    copyOriginal: (id) => clipHandlers.current?.copyOriginal(id),
+    copyMathResult: (id) => clipHandlers.current?.copyMathResult(id),
+    extractText: (id) => clipHandlers.current?.extractText(id),
+    pin: (id) => clipHandlers.current?.pin(id),
+    remove: (id) => clipHandlers.current?.remove(id),
+    open: (id) => clipHandlers.current?.open(id),
+    editVideo: (id) => clipHandlers.current?.editVideo(id),
+    openLink: (url) => clipHandlers.current?.openLink(url),
+    update: (id, content) => clipHandlers.current?.update(id, content),
+  }));
   const [uiPreview, setUiPreview] = useState<UiPrefs | null>(null);
   const ui = uiPreview ?? settings.uiPrefs;
   // Deleted rows wait here a few seconds so the toast can offer Undo
@@ -748,7 +767,10 @@ function App() {
     };
   }, [refreshCounts]);
 
+  /** The dock is too narrow for anything but the cards. */
+  const libraryView: LibraryView = settings.compactDock ? "cards" : ui.libraryView;
   const gridView =
+    libraryView === "cards" &&
     !settings.compactDock &&
     ui.imageView === "grid" &&
     (category === "images" || category === "screenshots" || category === "videos");
@@ -994,6 +1016,11 @@ You can restore it from the Recycle Bin.`,
     }
   }
 
+  function setLibraryView(libraryView: LibraryView) {
+    setUiPreview((prev) => (prev ? { ...prev, libraryView } : prev));
+    void persistWindowPrefs({ uiPrefs: { ...settings.uiPrefs, libraryView } });
+  }
+
   function setImageView(imageView: ImageView) {
     // Settings may be previewing prefs: keep that preview in step with the toggle
     setUiPreview((prev) => (prev ? { ...prev, imageView } : prev));
@@ -1008,11 +1035,11 @@ You can restore it from the Recycle Bin.`,
     }
   }
 
-  async function saveClip() {
+  async function saveClip(seconds?: number) {
     if (savingClip) return;
     setSavingClip(true);
     try {
-      await saveReplayClip();
+      await saveReplayClip(seconds);
     } catch (err) {
       setStatus(String(err), 5000, { tone: "error" });
     } finally {
@@ -1284,10 +1311,35 @@ You can restore it from the Recycle Bin.`,
     settings.directPasteEnabled,
   ]);
 
+  // Stable object that always calls the latest handlers, so tiles don't redraw with the window
+  clipHandlers.current = {
+    select: setSelectedId,
+    primary: (id) => void handleEnterAction(id),
+    copy: (id) => void handleCopy(id),
+    copyOriginal: (id) => void handleCopyOriginal(id),
+    copyMathResult: (id) => void handleCopyMathResult(id),
+    extractText: (id) => void handleExtractText(id),
+    pin: (id) => void handlePin(id),
+    remove: handleDelete,
+    open: openViewer,
+    editVideo: (id) => void handleEditVideo(id),
+    openLink: (url) => void handleOpenLink(url),
+    update: (id, content) => void handleUpdateItem(id, content),
+  };
+
   // Enter hint follows what Enter will really do: paste only when a verified app is tracked
   const enterAction =
     settings.directPasteEnabled && pasteTarget ? `paste into ${pasteTarget.name}` : "copy";
   const enterHint = `Enter ${enterAction}`;
+
+  const viewProps = {
+    items: dockItems,
+    selectedId,
+    actions: clipActions,
+    pasteInto: settings.directPasteEnabled && pasteTarget ? pasteTarget.name : null,
+    ocrAvailable,
+    onEndReached: loadMore,
+  };
 
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-app text-fg">
@@ -1359,7 +1411,8 @@ You can restore it from the Recycle Bin.`,
                   <div className="min-w-0 flex-1">
                     <SearchBar ref={searchRef} value={query} onChange={setQuery} />
                   </div>
-                  {mediaTab && (
+                  {!settings.compactDock && <ViewSwitch value={libraryView} onChange={setLibraryView} />}
+                  {mediaTab && libraryView === "cards" && (
                     <div
                       role="group"
                       aria-label="Layout"
@@ -1401,7 +1454,7 @@ You can restore it from the Recycle Bin.`,
                         <Video size={15} />
                         <span className="hidden min-[900px]:inline">Record</span>
                       </button>
-                      {settings.replayEnabled && (
+                      {settings.replayEnabled && libraryView !== "timeline" && (
                         <button
                           type="button"
                           disabled={savingClip}
@@ -1471,8 +1524,27 @@ You can restore it from the Recycle Bin.`,
                   </div>
                 )}
               </div>
+              {IS_WINDOWS && libraryView === "timeline" && (
+                <ReplayStrip
+                  enabled={settings.replayEnabled}
+                  bufferSeconds={settings.replaySeconds}
+                  hotkey={formatHotkeyShort(settings.replayHotkey)}
+                  saving={savingClip}
+                  onSave={(seconds) => void saveClip(seconds)}
+                  onTurnOn={() => {
+                    setSettingsSection("replay");
+                    setView("settings");
+                  }}
+                />
+              )}
               {dockItems.length === 0 ? (
                 renderEmpty()
+              ) : libraryView === "split" ? (
+                <SplitView {...viewProps} density={ui.density} />
+              ) : libraryView === "wall" ? (
+                <WallView {...viewProps} thumbSize={ui.thumbSize} />
+              ) : libraryView === "timeline" ? (
+                <TimelineView {...viewProps} thumbSize={ui.thumbSize} />
               ) : (
               <ClipboardList
                 items={dockItems}

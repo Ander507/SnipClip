@@ -159,7 +159,7 @@ pub struct AppSettings {
     pub launch_at_startup: bool,
     /// "dark" | "light" | "system"
     pub theme_mode: String,
-    /// Preset id ("cyan", "blue", … see ACCENT_PRESETS) or a lowercase "#rrggbb" hex.
+    /// Preset id ("mint", "blue", … see ACCENT_PRESETS) or a lowercase "#rrggbb" hex.
     pub accent_color: String,
     #[serde(default)]
     pub theme_use_custom: bool,
@@ -324,7 +324,7 @@ fn default_theme_backdrop() -> String {
 }
 
 const ACCENT_PRESETS: &[&str] = &[
-    "cyan", "blue", "indigo", "purple", "pink", "red", "orange", "yellow", "green",
+    "mint", "cyan", "blue", "indigo", "purple", "pink", "red", "orange", "yellow", "green",
 ];
 
 fn normalize_theme_mode(raw: &str) -> String {
@@ -334,7 +334,7 @@ fn normalize_theme_mode(raw: &str) -> String {
     }
 }
 
-/// Preset accent id, or a custom `#rrggbb` (stored lowercase). Anything else → cyan.
+/// Preset accent id, or a custom `#rrggbb` (stored lowercase). Anything else → mint.
 fn normalize_accent_color(raw: &str) -> String {
     if ACCENT_PRESETS.contains(&raw) {
         return raw.to_string();
@@ -345,7 +345,7 @@ fn normalize_accent_color(raw: &str) -> String {
     if is_hex {
         raw.to_ascii_lowercase()
     } else {
-        "cyan".to_string()
+        "mint".to_string()
     }
 }
 
@@ -440,7 +440,7 @@ impl Default for AppSettings {
             last_cleanup: 0,
             launch_at_startup: false,
             theme_mode: "dark".to_string(),
-            accent_color: "cyan".to_string(),
+            accent_color: "mint".to_string(),
             theme_use_custom: false,
             theme_custom: None,
             theme_glassmorphic: false,
@@ -957,7 +957,7 @@ impl Database {
             self.set_setting("theme_mode", "dark")?;
         }
         if self.get_setting("accent_color")?.is_none() {
-            self.set_setting("accent_color", "cyan")?;
+            self.set_setting("accent_color", "mint")?;
         }
         if self.get_setting("ignore_list")?.is_none() {
             self.set_setting("ignore_list", "[]")?;
@@ -1016,7 +1016,7 @@ impl Database {
         let accent_color = normalize_accent_color(
             self.get_setting("accent_color")?
                 .as_deref()
-                .unwrap_or("cyan"),
+                .unwrap_or("mint"),
         );
         let theme_backdrop = normalize_theme_backdrop(
             self.get_setting("theme_backdrop")?

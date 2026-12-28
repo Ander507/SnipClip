@@ -1,10 +1,11 @@
 import type { MouseEvent } from "react";
 import clsx from "clsx";
-import { Image as ImageIcon, Link2, Pin, Sigma, Type } from "lucide-react";
+import { Pin } from "lucide-react";
 import type { ClipboardItem } from "../../lib/types";
 import { parseMathContent } from "../../lib/mathContent";
 import { dimensionsLabel, shortWhen, sourceLabel } from "../../lib/itemMeta";
 import { useItemThumbnail } from "../../lib/thumbnails";
+import { TypeIcon, coverEdge } from "../itemParts";
 
 export function isImageItem(item: ClipboardItem): boolean {
   return item.contentType === "image" || item.contentType === "screenshot";
@@ -28,29 +29,8 @@ function resultLabel(item: ClipboardItem): string {
   return item.preview || item.content || "Untitled";
 }
 
-function TypeBadge({ type }: { type: string }) {
-  if (type === "image" || type === "screenshot") {
-    return <ImageIcon size={16} className="shrink-0 text-fg-muted" />;
-  }
-  if (type === "link") {
-    return <Link2 size={16} className="shrink-0 text-fg-muted" />;
-  }
-  if (type === "math") {
-    return <Sigma size={16} className="shrink-0 text-fg-muted" />;
-  }
-  return <Type size={16} className="shrink-0 text-fg-muted" />;
-}
-
-/**
- * Longest edge the thumbnail needs so `object-cover` fills the card without upscaling —
- * a tall screenshot is cropped to the card's width, so its long edge must be much bigger.
- */
-function coverEdge(cardW: number, cardH: number, item: ClipboardItem): number {
-  const { width: w, height: h } = item;
-  if (!w || !h) return cardW;
-  const long = Math.max(w, h);
-  return Math.ceil(Math.max((cardW * long) / w, (cardH * long) / h));
-}
+const THUMB_W = 64;
+const THUMB_H = 40;
 
 export interface PaletteItemProps {
   item: ClipboardItem;
@@ -59,8 +39,6 @@ export interface PaletteItemProps {
   /** Position in the pick list, or -1. */
   pickOrder: number;
   showImages: boolean;
-  /** On-screen card width in px — sizes the image thumbnail request. */
-  cardWidth: number;
   now: number;
   onHover: () => void;
   onClick: (e: MouseEvent) => void;
@@ -73,7 +51,6 @@ export function PaletteItem({
   selected,
   pickOrder,
   showImages,
-  cardWidth,
   now,
   onHover,
   onClick,
@@ -83,106 +60,84 @@ export function PaletteItem({
   const dataPreview = item.preview?.startsWith("data:image") ? item.preview : null;
   const thumb = useItemThumbnail(
     item.id,
-    coverEdge(cardWidth, (cardWidth * 10) / 16, item),
+    coverEdge(item, THUMB_W, THUMB_H),
     dataPreview,
     isImage && showImages
   );
-  const asCard = isImage && showImages && thumb !== null;
-
   const math =
     item.contentType === "math"
       ? parseMathContent(item.content || "", item.preview || "")
       : null;
   const when = shortWhen(item.createdAt, now);
-  // Image rows already name their source in the title.
-  const meta = [when, isImage ? null : sourceLabel(item)].filter(Boolean).join(" · ");
-  const chip = [when, dimensionsLabel(item)].filter(Boolean).join(" · ");
+  const label = resultLabel(item).trim();
 
   return (
     <div
       data-index={index}
       role="button"
       tabIndex={-1}
+      title={isImage ? undefined : label.slice(0, 600)}
       className={clsx(
-        "group relative w-full cursor-pointer overflow-hidden rounded-xl border text-left transition",
-        pickOrder >= 0
-          ? "border-accent/60 bg-accent-soft ring-1 ring-accent/40"
-          : selected
-            ? "border-line-strong bg-hover ring-1 ring-line-strong"
-            : "border-line bg-muted hover:border-line-strong hover:bg-hover"
+        "group flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2 text-left",
+        isImage && showImages ? "h-12" : "h-9",
+        pickOrder >= 0 || selected ? "bg-accent-soft text-fg" : "text-fg-secondary"
       )}
       onMouseEnter={onHover}
       onClick={onClick}
     >
-      {asCard ? (
-        <div className="relative aspect-[16/10] w-full bg-inset">
-          <img
-            src={thumb}
-            alt={imageTitle(item)}
-            draggable={false}
-            className="h-full w-full object-cover"
-          />
-          {chip && (
-            <span className="pointer-events-none absolute bottom-1.5 left-1.5 rounded border border-line bg-raised/90 px-1 text-[9.5px] leading-4 text-fg-muted backdrop-blur-sm">
-              {chip}
-            </span>
-          )}
-        </div>
-      ) : (
-        <div className="flex gap-2.5 px-3 py-2.5">
-          <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-inset text-fg-muted">
-            <TypeBadge type={item.contentType} />
-          </div>
-          <div className="min-w-0 flex-1">
-            <p
-              className={clsx(
-                "text-[12.5px] leading-snug text-fg-secondary",
-                isImage ? "truncate" : "whitespace-pre-wrap break-words line-clamp-4"
-              )}
-            >
-              {resultLabel(item)}
-            </p>
-            {math?.result && (
-              <p className="mt-1 font-mono text-[11px] text-accent">= {math.result}</p>
-            )}
-            {meta && <p className="mt-0.5 truncate pr-5 text-[10px] text-fg-faint">{meta}</p>}
-          </div>
-        </div>
-      )}
-
-      {pickOrder >= 0 ? (
-        <span className="absolute left-1.5 top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-accent text-[10px] font-semibold text-accent-fg">
-          {pickOrder + 1}
-        </span>
-      ) : (
-        index < 9 && (
-          <span className="pointer-events-none absolute left-1.5 top-1.5 rounded border border-line bg-raised/90 px-1 font-mono text-[9px] text-fg-muted opacity-0 transition group-hover:opacity-100">
-            Alt+{index + 1}
-          </span>
-        )
-      )}
-
-      <div className="absolute bottom-1.5 right-1.5 flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
-        <button
-          type="button"
-          title={item.isPinned ? "Unpin" : "Pin"}
-          className={clsx(
-            "rounded-md border border-line bg-raised/90 p-1 backdrop-blur-sm transition hover:bg-hover",
-            item.isPinned ? "text-accent opacity-100" : "text-fg-secondary"
-          )}
-          style={item.isPinned ? { opacity: 1 } : undefined}
-          onClick={onTogglePin}
-        >
-          <Pin size={12} fill={item.isPinned ? "currentColor" : "none"} />
-        </button>
-      </div>
-      {item.isPinned && (
-        <Pin
-          size={11}
-          className="pointer-events-none absolute bottom-2 right-2 text-accent group-hover:opacity-0"
-          fill="currentColor"
+      {isImage && showImages && thumb ? (
+        <img
+          src={thumb}
+          alt=""
+          draggable={false}
+          className="shrink-0 rounded-sm bg-inset object-cover"
+          style={{ width: THUMB_W, height: THUMB_H }}
         />
+      ) : (
+        <span className={clsx("flex w-5 shrink-0 justify-center", selected ? "text-accent" : "text-fg-muted")}>
+          <TypeIcon type={item.contentType} size={15} />
+        </span>
       )}
+      <span className="min-w-0 flex-1 truncate text-[13px]">
+        {label}
+        {math?.result && <span className="text-accent"> = {math.result}</span>}
+      </span>
+      <button
+        type="button"
+        title={item.isPinned ? "Unpin" : "Pin"}
+        aria-label={item.isPinned ? "Unpin" : "Pin"}
+        className={clsx(
+          "flex h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-hover",
+          item.isPinned ? "text-accent" : "text-fg-muted",
+          !item.isPinned && !selected && "hidden"
+        )}
+        onClick={onTogglePin}
+      >
+        <Pin size={12} fill={item.isPinned ? "currentColor" : "none"} />
+      </button>
+      <time
+        dateTime={item.createdAt}
+        title={sourceLabel(item) ? `Copied from ${sourceLabel(item)}` : undefined}
+        className="shrink-0 text-[11px] tabular-nums text-fg-muted"
+      >
+        {when}
+      </time>
+      <span className="flex w-5 shrink-0 justify-center">
+        {pickOrder >= 0 ? (
+          <span className="flex h-5 w-5 items-center justify-center rounded-full bg-accent text-[11px] font-semibold text-accent-fg">
+            {pickOrder + 1}
+          </span>
+        ) : (
+          index < 9 && (
+            <kbd
+              title={`Ctrl+${index + 1} pastes this clip`}
+              className="flex h-5 w-5 items-center justify-center rounded-sm border border-line-strong font-sans text-[11px] tabular-nums text-fg-muted"
+            >
+              {index + 1}
+            </kbd>
+          )
+        )}
+      </span>
     </div>
   );
 }

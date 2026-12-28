@@ -5,6 +5,7 @@ Needs: pip install playwright, and Chrome or Edge.
 """
 import functools
 import http.server
+import json
 import pathlib
 import sys
 import threading
@@ -21,7 +22,17 @@ FAKE = r"""
     id, contentType: type, content: text, preview: text.slice(0, 120), isPinned: pinned,
     createdAt: new Date(Date.now() - id * 60000).toISOString(),
     sourceApp: null, width: null, height: null, contentLength: text.length, contentTruncated: false });
-  let items = Array.from({ length: 700 }, (_, i) =>
+  const options = window.fakeOptions ?? {};
+  const picture = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#4a7f8c"/><circle cx="430" cy="130" r="60" fill="#f2c879"/><path d="M0 360 220 150 400 360Z" fill="#23404a"/></svg>');
+  const apps = ["chrome.exe", "Code.exe", "Discord.exe"];
+  const mixed = (i) => {
+    const kind = i % 6;
+    const base = kind === 2 ? { ...item(i, "screenshot", ""), preview: picture, width: 640, height: 360 }
+      : kind === 4 ? { ...item(i, "text", `long ${i} ` + "words ".repeat(700)), contentTruncated: true, contentLength: 9000 }
+      : kind === 5 ? item(i, "link", `https://example.com/${i}`) : item(i, "text", `clip ${i}`, i === 1);
+    return { ...base, sourceApp: apps[Math.floor(i / 8) % 3] };
+  };
+  let items = options.mixed ? Array.from({ length: 700 }, (_, i) => mixed(i + 1)) : Array.from({ length: 700 }, (_, i) =>
     i % 10 === 5 ? item(i + 1, "link", `https://example.com/${i + 1}`) : item(i + 1, "text", `clip ${i + 1}`));
   const inTab = (i, c) => !c || c === "all" || (c === "links" ? i.contentType === "link" : c === "text" ? i.contentType === "text" : false);
   const find = (q) => items.filter((i) => !q || i.content.includes(q));
@@ -31,7 +42,12 @@ FAKE = r"""
     search_clipboard: async ({ query, limit }) => { const found = find(query).slice(0, limit ?? 25); await sleep(searchDelay); return found; },
     category_counts: () => [["all", items.length], ["links", 70], ["text", 630]],
     delete_item: ({ id }) => { items = items.filter((i) => i.id !== id); },
-    get_settings: () => ({ directPasteEnabled: true, klipyApiKey: "x" }),
+    get_settings: () => ({ directPasteEnabled: true, klipyApiKey: "x", ...options.settings }),
+    update_settings: ({ settings }) => settings,
+    get_item: ({ id }) => { const it = items.find((i) => i.id === id); return it && { ...it, contentTruncated: false,
+      content: it.contentTruncated ? it.content + "THE END" : it.content }; },
+    app_status: () => ({ replay: { enabled: true, running: true, bufferedSecs: 60, targetSecs: 60, error: null, encoder: "NVENC" },
+      recording: { state: "idle", elapsedMs: 0, format: null }, clipboard: { paused: false } }),
     vault_status: () => ({ locked: false, enabled: false }),
     paste_target_info: () => ({ name: "Notepad", title: "Untitled" }),
     paste_item: () => ({ pasted: true, fallbackCopy: false }),
@@ -88,9 +104,10 @@ with sync_playwright() as p:
     except Exception:
         browser = p.chromium.launch(channel="msedge")
 
-    def open_page(query="", **options):
+    def open_page(query="", settings=None, mixed=False, **options):
         page = browser.new_page(viewport={"width": 1000, "height": 700}, **options)
         page.on("pageerror", lambda e: print("      page error:", str(e)[:200]))
+        page.add_init_script(f"window.fakeOptions = {json.dumps({'settings': settings or {}, 'mixed': mixed})}")
         page.add_init_script(FAKE)
         page.goto(URL + query)
         page.wait_for_timeout(700)
@@ -110,6 +127,20 @@ with sync_playwright() as p:
     page.wait_for_timeout(700)
     check("popup: Enter with no match pastes nothing",
           page.evaluate("fake.count('paste_item')") == len(pasted))
+    page.close()
+
+    # Popup: many clips at a glance, with the numbers that paste them
+    page = open_page("?view=palette", mixed=True)
+    page.set_viewport_size({"width": 1280, "height": 720})
+    page.wait_for_timeout(300)
+    whole = page.evaluate("""() => { const rows = [...document.querySelectorAll('[data-index]')]; const box = rows[0].closest('.overflow-y-auto').getBoundingClientRect();
+      return rows.filter(r => r.getBoundingClientRect().bottom <= box.bottom + 1).length; }""")
+    check("popup: shows at least 6 clips without scrolling", whole >= 6, whole)
+    page.keyboard.press("Control+3")
+    page.keyboard.press("Alt+4")
+    page.wait_for_timeout(300)
+    got = page.evaluate("fake.calls.filter(c => c.cmd === 'paste_item').map(c => c.args.id)")
+    check("popup: Ctrl or Alt with a number pastes that clip", got == [3, 4], got)
     page.close()
 
     # GIF tab: a failed next page is not retried on its own
@@ -142,6 +173,95 @@ with sync_playwright() as p:
     page.wait_for_timeout(600)
     check("library: loading stops at the end", page.evaluate("fake.count('list_items')") == before, before)
     page.close()
+
+    # The three views
+    def chosen(page):
+        it = page.locator("[role=option][aria-selected=true]")
+        return int(it.first.get_attribute("data-id") or 0) if it.count() else None
+
+    page = open_page(mixed=True)
+    preview = page.get_by_role("region", name="Preview")
+    check("views: Split is the default and shows a preview", preview.count() == 1)
+    if preview.count():
+        page.locator("[data-id='4']").click()
+        page.wait_for_timeout(300)
+        check("split: the preview loads the whole text", "THE END" in preview.inner_text())
+        page.keyboard.press("ArrowDown")
+        page.wait_for_timeout(200)
+        check("split: Down moves the preview along", chosen(page) == 5 and "example.com/5" in preview.inner_text(), chosen(page))
+        page.locator("[data-id='3']").click()
+        preview.get_by_role("button", name="Edit").click()
+        page.keyboard.press("Control+A")
+        page.keyboard.type("changed")
+        page.keyboard.press("Control+Enter")
+        page.wait_for_timeout(200)
+        edits = page.evaluate("fake.calls.filter(c => c.cmd === 'update_clipboard_item').map(c => [c.args.id, c.args.content])")
+        check("split: a text can be edited in the preview", edits == [[3, "changed"]], edits)
+        page.locator("[data-id='2']").click()
+        preview.get_by_role("button", name="Remove").click()
+        page.wait_for_timeout(300)
+        check("split: Remove takes the clip away", page.locator("[data-id='2']").count() == 0)
+    page.close()
+
+    for name in ("Wall", "Timeline"):
+        page = open_page(mixed=True)
+        switch = page.get_by_role("button", name=f"{name} view")
+        if not switch.count():
+            check(f"{name}: can be chosen", False)
+            page.close()
+            continue
+        switch.click()
+        page.wait_for_timeout(300)
+        saved = page.evaluate("fake.calls.filter(c => c.cmd === 'update_settings').map(c => c.args.settings.uiPrefs.libraryView)")
+        check(f"{name}: can be chosen and is remembered", saved[-1:] == [name.lower()], saved)
+        check(f"{name}: draws only what is near the screen", 5 < page.locator("[role=option]").count() < 120, page.locator("[role=option]").count())
+        overlap = page.evaluate("""() => { const r = [...document.querySelectorAll('[role=option]')].map(e => e.getBoundingClientRect());
+          let n = 0; for (const a of r) for (const b of r) if (a !== b && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) n++;
+          const w = document.querySelector('[role=listbox]').getBoundingClientRect(); return [n, r.filter(a => a.right > w.right + 1).length]; }""")
+        check(f"{name}: tiles never overlap or stick out", overlap == [0, 0], overlap)
+        page.locator("[data-id='1']").click()
+        seen = [chosen(page)]
+        for key in ("ArrowRight", "ArrowDown", "ArrowUp", "ArrowLeft"):
+            page.keyboard.press(key)
+            page.wait_for_timeout(60)
+            seen.append(chosen(page))
+        check(f"{name}: arrow keys go to a neighbour and back", None not in seen and len(set(seen)) >= 3 and seen[1] != 1, seen)
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(200)
+        check(f"{name}: Enter pastes the selected clip", page.evaluate("fake.calls.filter(c => c.cmd === 'paste_item').map(c => c.args.id)") == [seen[-1]])
+        box = page.get_by_role("listbox", name="Clipboard history")
+        for _ in range(30):
+            box.evaluate("e => e.scrollTo(0, e.scrollHeight)")
+            page.wait_for_timeout(60)
+        check(f"{name}: scrolling reaches the oldest clip", page.locator("[data-id='700']").count() == 1)
+        page.close()
+
+    # Timeline: the length dragged on the strip is the length that is saved
+    page = open_page(mixed=True, settings={"replayEnabled": True, "replaySeconds": 60, "uiPrefs": {"libraryView": "timeline"}})
+    strip = page.get_by_role("slider", name="Clip length")
+    if strip.count():
+        b = strip.bounding_box()
+        page.mouse.click(b["x"] + b["width"] * 0.75, b["y"] + b["height"] / 2)
+        want = int(strip.get_attribute("aria-valuenow"))
+        page.get_by_role("button", name="Save clip").click()
+        page.wait_for_timeout(200)
+        got = page.evaluate("fake.calls.filter(c => c.cmd === 'save_replay_clip').map(c => c.args.seconds)")
+        check("timeline: saves the length chosen on the strip", got == [want] and 13 <= want <= 17, f"{want} {got}")
+        strip.focus()
+        page.keyboard.press("ArrowLeft")
+        check("timeline: the strip works with the keyboard", int(strip.get_attribute("aria-valuenow")) == want + 1)
+    else:
+        check("timeline: has a replay strip", False)
+    page.close()
+
+    # Narrowest window the app allows
+    for view in ("split", "wall", "timeline"):
+        page = open_page(mixed=True, settings={"uiPrefs": {"libraryView": view, "sidebarCollapsed": False}})
+        page.set_viewport_size({"width": 720, "height": 480})
+        page.wait_for_timeout(300)
+        wide = page.evaluate("[...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).length")
+        check(f"{view}: fits the smallest window", wide == 0, wide)
+        page.close()
 
     # Undo after switching tab
     page = open_page()
