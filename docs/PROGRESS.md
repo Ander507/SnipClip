@@ -32,7 +32,7 @@
   - Windows only: recording, instant replay, direct paste, text recognition. Hidden on Linux
   - Checked in WSL Ubuntu 24.04: full debug build, 132 unit tests, and the 4 Linux tests against a real X server and a private D-Bus session. 12 recording and video tests fail there because ffmpeg is not installed
   - Not checked: the app running on a Linux desktop, real GNOME or KDE portals, the deb and AppImage packages, the new GitHub workflow (nothing is pushed)
-- [ ] 6. New look and logo: three directions, the owner chooses, then build it
+- [ ] 6. New look and logo. **Waiting for the owner's choice** (asked 2026-12-28): looks 1 Light table, 2 Timeline, 3 Split view; logos A Corners, B Paperclip, C Copies. Canvas: https://claude.ai/artifact/2jZShpQMvKdEz7syBdUiqt
 - [ ] 7. Docs: README is wrong about Linux, "Nothing leaves the machine" and `Alt+C`
 
 Known limits of step 1: folders under `backups` are never deleted automatically, and restoring an encrypted backup through the UI is covered by backend tests only.
@@ -48,6 +48,7 @@ How the vault works now:
 Rules learned:
 
 - Benchmarks and builds make the owner's PC lag. Ask before running them.
+- Tell the owner before using WSL, and stop it afterwards (`wsl --terminate Ubuntu-24.04`): it holds a few GB of memory.
 - Never run a test build with the real app identifier. Use `com.ander507.snipclip.bench` and `scripts/bench/bench.py`, which redirects app data, temp files and media.
 - Replay deletes `%TEMP%\snipclip-replay` when it starts. The owner has footage there from 2026-12-28.
 - To open an encrypted library in tests, use `Database::open_with_key`. Ordinary SQLite tools cannot read it.
