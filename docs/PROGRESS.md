@@ -1,5 +1,30 @@
 # SnipClip progress
 
+## V2 (branch `v2`, started 2026-12-28)
+
+`master` is stable v1.8.1 and must not be changed. Do not release or deploy without the owner's approval.
+
+**Phase 1, audit: written, runtime checks open.**
+
+- [x] Code audits: `docs/v2/audit/` (backend, capture, frontend)
+- [x] `docs/v2/AUDIT.md`, `docs/v2/FEATURE_MATRIX.md`
+- [x] Baseline for startup, idle, popup and search: `docs/v2/BENCHMARKS.md` (provisional, PC was busy)
+- [ ] Reproduce V1-V3 and R1-R3 in the running app
+- [ ] Run `cargo test --lib` and `node scripts/detect-fixtures.mjs`
+- [ ] Replay benchmark, game FPS impact, competitor comparison
+- [ ] Phase 2: architecture. Follow "Recommended order" in AUDIT.md
+
+Rules learned:
+
+- Benchmarks and builds make the owner's PC lag. Ask before running them.
+- Never run a test build with the real app identifier. Use `com.ander507.snipclip.bench` and `scripts/bench/bench.py`, which redirects app data, temp files and media.
+- Replay deletes `%TEMP%\snipclip-replay` when it starts. The owner has footage there from 2026-12-28.
+- Do not fix the vault's file deletion (V1) alone. Other bugs would then lose data.
+
+---
+
+# History up to v1.8.1
+
 The work has five phases:
 
 1. Audit and fix performance problems and bugs. **Done.**

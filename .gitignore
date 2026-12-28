@@ -33,3 +33,7 @@ devlog/
 *.njsproj
 *.sln
 *.sw?
+
+# benchmark sandbox
+scripts/bench/box/
+scripts/bench/app.err

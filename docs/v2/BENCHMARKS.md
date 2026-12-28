@@ -1,0 +1,58 @@
+# Benchmarks
+
+## v1.8.1 baseline (provisional)
+
+Measured 2026-12-28 on the target machine: i9-14900K, RTX 4080 SUPER, Windows 11, 2560×1440. The build is the unmodified v1.8.1 source (`2fc1955`) with a separate app identifier, so it never opened the real library.
+
+**These numbers are provisional.** Another workload was using the PC (total CPU 9–29% between runs). Memory and database sizes are reliable. Latency should be measured again on a quiet machine.
+
+| Metric | Result | V2 target | Met? |
+|---|---|---|---|
+| Start to window visible | median 724 ms, p95 791 ms (n=10) | < 500 ms | No |
+| Start to first content drawn | median 1195 ms, p95 1416 ms (n=10) | < 500 ms | No |
+| Idle in tray, working set | **817 MB** over 13 processes | < 60 MB | No |
+| – Rust process only | 57 MB | | |
+| – 12 WebView2 processes | 761 MB | | |
+| Idle in tray, private working set | 210 MB | | |
+| Idle CPU, 60 s | 0.11% of the machine, 3.6% of one core | < 0.1% | Just missed |
+| Popup window visible after the command | median 21 ms, p95 26 ms, p99 48 ms (n=40) | < 50 ms | See note |
+
+Notes:
+
+- Summed working set counts memory shared between processes more than once. Private working set does not, so both are shown.
+- Popup time covers the command to the window becoming visible. It leaves out the hotkey itself and does not prove the content was on screen. Two attempts to time the content were not valid and are not reported.
+
+### Search (60 calls each, full round trip from the UI)
+
+| Query | 1,000 items, median / p95 | 100,000 items, median / p95 |
+|---|---|---|
+| Popup, common word | 1.1 / 1.3 ms | 14 / 20 ms |
+| Popup, single letter | 1.8 / 6.9 ms | 44 / **547 ms** |
+| Popup, no match | 1.3 / 1.6 ms | **148 / 170 ms** |
+| Main window search | 1.8 / 2.7 ms | 9.8 / **163 ms** |
+| List newest 200 | 2.2 / 2.8 ms | 3.3 / 3.9 ms |
+
+The target is under 100 ms at 100,000 items. Common words pass; single letters and searches with no match do not. The 100,000 items are synthetic text and were pinned, because v1.8.1 deletes unpinned items beyond 1,000. Real libraries with images will behave differently.
+
+### What the numbers say
+
+The 60 MB idle target cannot be met while any webview stays loaded: they use 761 of the 817 MB. V2 has to close hidden windows when idle and create them on demand, without losing the fast popup.
+
+## Not measured yet
+
+- Instant replay: CPU, memory, disk writes, GPU encoder load and save time. The run was stopped before it gave results.
+- Game FPS impact, frame times and 1% lows. This needs a game and a frame-timing tool.
+- Audio sync, dropped frames, long-running stability.
+- Medal, the NVIDIA App and OBS under the same conditions.
+- The existing Rust test suite on this checkout.
+
+## Running it again
+
+Quit SnipClip first. The benchmark opens windows and uses noticeable CPU and GPU.
+
+```powershell
+npx tauri build --no-bundle --config '{\"identifier\":\"com.ander507.snipclip.bench\"}'
+python scripts/bench/bench.py src-tauri/target/release/snipclip.exe startup 10
+```
+
+Other modes: `idle <settle s> <sample s> --minimized`, `search <items>`, `palette <runs>`, `replay <fps> <native|1080p|720p> <sample s>`. App data, temp files and clips go to `scripts/bench/box`. The app still reads the live clipboard while it runs, so delete that folder afterwards. Needs Python with `psutil` and `websocket-client`.
