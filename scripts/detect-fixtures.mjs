@@ -131,6 +131,34 @@ expectEqual("smart/json", detectSmartContent('{"a": 1}'), "json");
 expectEqual("smart/timestamp", detectSmartContent("1700000000"), "timestamp");
 expectEqual("smart/plain", detectSmartContent("hello world"), "plain");
 
+// Detection runs for every clip in the list, so no text may make it slow: one 2,000-character
+// token used to take over a second and froze the window.
+for (const [name, unit] of [
+  ["word", "x"],
+  ["digits", "7"],
+  ["base64", "aB3x9Zq+/"],
+  ["dashes", "a-"],
+  ["words", "a "],
+  ["lines", "a\n"],
+  ["indented lines", "  a: b;\n"],
+  ["comma list", "a,"],
+  ["blank lines", " \n"],
+  ["tags", "<a "],
+  ["quotes", "'a"],
+  ["selectors", ".a > #b:c "],
+  ["braces", "a{"],
+  ["declarations", "a:b;"],
+]) {
+  const text = unit.repeat(Math.ceil(12_000 / unit.length));
+  const start = performance.now();
+  detectLanguage(text);
+  const ms = performance.now() - start;
+  expectEqual(`speed/${name} (${ms.toFixed(0)} ms, limit 200)`, ms < 200, true);
+}
+for (const css of ["a{b:c;d:e;}", ".btn:hover > a[x=y] { color: red; margin: 0; }", "#x-y{a:b; c:d; }"]) {
+  expectEqual(`css one-liner ${css}`, detectLanguage(css), "css");
+}
+
 if (failures.length > 0) {
   console.error(`detect-fixtures: ${failures.length} of ${checks} checks FAILED`);
   for (const f of failures) console.error(`  - ${f}`);

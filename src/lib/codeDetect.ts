@@ -138,7 +138,7 @@ function looksMarkup(t: string): boolean {
 /** Compiler / package-manager / PowerShell transcripts. */
 function looksTerminalOutput(text: string): boolean {
   return (
-    /error\[E\d+\]:|could not compile|rustc --explain|^\s*-->\s+\S+\.\w+:\d+/m.test(text) ||
+    /error\[E\d+\]:|could not compile|rustc --explain|^[ \t]*-->\s+\S+\.\w+:\d+/m.test(text) ||
     /npm error|npm ERR!|Missing script:|^PS [A-Za-z]:\\|CategoryInfo\s*:|FullyQualifiedErrorId/m.test(
       text
     )
@@ -360,14 +360,16 @@ const GO_SIGS: readonly Sig[] = [
   [/^[ \t]*func[ \t]+(?:\([^)\n]*\)[ \t]*)?\w+[ \t]*\(/gm, 3],
   [/\bfmt\.(?:Print\w*|Sprint\w*|Errorf|Fprint\w*)\(/g, 3],
   [/^[ \t]*import[ \t]+(?:\(|"[\w./-]+")/gm, 2],
-  [/\b\w+(?:,[ \t]*\w+)*[ \t]*:=[ \t]*\S/g, 1, 3],
+  [/\w[ \t]*:=[ \t]*\S/g, 1, 3],
   [/\bdefer[ \t]+\w|\bgo[ \t]+func\(|\bchan[ \t]+\w/g, 2],
   [/^[ \t]*type[ \t]+\w+[ \t]+(?:struct|interface)[ \t]*\{/gm, 3],
   [/\bif[ \t]+err[ \t]*!=[ \t]*nil\b/g, 3],
 ];
 
 const CSS_SIGS: readonly Sig[] = [
-  [/[.#]?[\w-]+(?:[ \t>+~.:#\[\]\w=-]*)\{[ \t]*(?:[\w-]+[ \t]*:[ \t]*[^;{}\n]+;[ \t]*){2,}\}/g, 5],
+  // Starts at the last word character before the brace. Matching the whole selector retries every
+  // split of a long word, which takes seconds on a token.
+  [/[\w-][ \t>+~.:#\[\]=]*\{[ \t]*(?:[\w-]+[ \t]*:[ \t]*[^;{}\n]+;[ \t]*){2,}\}/g, 5],
   [/^[ \t]*[.#]?[\w][\w\s>+~.:#\[\]=,*-]*\{[ \t]*$/gm, 2, 2],
   [/^[ \t]*[\w-]+[ \t]*:[ \t]*[^;{}\n]+;[ \t]*$/gm, 1, 6],
   [/^[ \t]*(?:@media|@import|@keyframes|@font-face|:root)\b/gm, 2],
