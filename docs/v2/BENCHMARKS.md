@@ -38,6 +38,23 @@ The target is under 100 ms at 100,000 items. Common words pass; single letters a
 
 The 60 MB idle target cannot be met while any webview stays loaded: they use 761 of the 817 MB. V2 has to close hidden windows when idle and create them on demand, without losing the fast popup.
 
+## Idle memory after loading rarely used windows only when needed (28 December 2026)
+
+Debug builds of `v2` just before and after the change, started with `--minimized`, a small test library, one run each. "After" is the state 100 seconds after starting.
+
+| | Before | After |
+|---|---|---|
+| Processes | 13 | 9 |
+| Working set | 852 MB | 219 MB (148 to 365 MB during the run) |
+| Private working set | 218 MB | 77 MB (48 to 96 MB) |
+| Committed memory | 420 MB | 292 MB |
+| CPU over 20 s, whole machine | 0.044% | 0.039% |
+
+- Still over the 60 MB target. The library, popup and area picker stay loaded.
+- Part of the working set drop is WebView2 letting Windows take memory back from hidden windows. It comes back when they are used, which is why the figure moves. Committed memory shows the lasting part.
+- Not measured: memory after the popup or library has been used and hidden again.
+- Video editor in a new window: 0.55 s and 0.54 s from the command to the clip being ready (two runs).
+
 ## Not measured yet
 
 - Instant replay: CPU, memory, disk writes, GPU encoder load and save time. The run was stopped before it gave results.

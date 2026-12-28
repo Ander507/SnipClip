@@ -342,10 +342,7 @@ pub fn run() {
                     clipboard::set_main_ui_visible(false);
                 }
                 if window.label() == "screenshot_popup" {
-                    let _ = window.hide();
-                }
-                if window.label() == "video_editor" {
-                    let _ = window.hide();
+                    let _ = screenshot_popup::hide_screenshot_popup(window.app_handle());
                 }
             }
             tauri::WindowEvent::Focused(_)

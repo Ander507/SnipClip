@@ -87,7 +87,7 @@ pub fn show(app: &AppHandle, state: &'static str, title: impl Into<String>, deta
             // ran before this check (generation differs, we skip) or runs after the hide.
             let _guard = TOAST_LOCK.lock();
             if GENERATION.load(Ordering::SeqCst) == id {
-                let _ = win.hide();
+                hide_shown(&win);
             }
         });
     }
@@ -133,6 +133,27 @@ pub(crate) fn show_without_activating(win: &tauri::WebviewWindow) {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
     }
+}
+
+/// Hides a window shown with [`show_without_activating`]. Tauri doesn't know that one is on
+/// screen, so its own hide() does nothing and leaves an invisible window that takes clicks.
+#[cfg(windows)]
+pub(crate) fn hide_shown(win: &tauri::WebviewWindow) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+    }
+    const SW_HIDE: i32 = 0;
+    if let Ok(hwnd) = win.hwnd() {
+        unsafe { ShowWindow(hwnd.0 as isize, SW_HIDE) };
+    }
+    // for a window shown the normal way
+    let _ = win.hide();
+}
+
+#[cfg(not(windows))]
+pub(crate) fn hide_shown(win: &tauri::WebviewWindow) {
+    let _ = win.hide();
 }
 
 #[cfg(not(windows))]

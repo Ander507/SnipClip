@@ -131,7 +131,7 @@ fn show_now(app: &AppHandle, payload: ScreenshotPopupPayload) -> Result<(), Stri
 
 pub fn hide_screenshot_popup(app: &AppHandle) -> Result<(), String> {
     if let Some(popup) = app.get_webview_window("screenshot_popup") {
-        let _ = popup.hide();
+        crate::replay_toast::hide_shown(&popup);
     }
     Ok(())
 }
