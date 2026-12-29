@@ -997,7 +997,7 @@ export function SnipOverlay({ capture, onClose, onSaved }: Props) {
       {toast && (
         <div
           role="status"
-          className="absolute left-1/2 top-16 z-20 w-max max-w-[min(32rem,90vw)] -translate-x-1/2 rounded-md border border-line px-4 py-1.5 text-[12px] text-accent"
+          className="absolute left-1/2 top-16 z-20 w-max max-w-[min(32rem,90vw)] -translate-x-1/2 rounded-md border border-line px-4 py-1.5 text-[12px] text-accent-text"
           style={{ backgroundColor: "#1a1a1a" }}
         >
           {toast}

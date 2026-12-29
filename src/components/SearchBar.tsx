@@ -29,7 +29,7 @@ export const SearchBar = forwardRef<HTMLInputElement, Props>(
         {!value && !focused && (
           <kbd
             aria-hidden="true"
-            className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded border border-line bg-muted px-1.5 text-[10px] text-fg-muted"
+            className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded border border-line bg-muted px-1.5 text-[11px] text-fg-muted"
           >
             Ctrl+F
           </kbd>

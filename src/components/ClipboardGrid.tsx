@@ -256,9 +256,11 @@ export function ClipboardGrid({
   return (
     <div
       ref={parentRef}
-      className="min-h-0 flex-1 overflow-y-auto px-4 [scrollbar-gutter:stable]"
+      className="min-h-0 flex-1 overflow-y-auto px-4 [scrollbar-gutter:stable] focus-visible:-outline-offset-2"
       role="listbox"
       aria-label="Clipboard history"
+      tabIndex={0}
+      aria-activedescendant={selectedId == null ? undefined : `clip-${selectedId}`}
     >
       <div
         ref={sizerRef}
@@ -393,8 +395,9 @@ function GridTile({
   return (
     <div
       role="option"
+      id={`clip-${item.id}`}
       aria-selected={selected}
-      aria-label={[kind, dims, source && `from ${source}`, time].filter(Boolean).join(", ")}
+      aria-label={[kind, snippet.slice(0, 120), dims, source && `from ${source}`, time].filter(Boolean).join(", ")}
       className={clsx(
         "group relative min-w-0 cursor-pointer overflow-hidden rounded-xl border bg-raised transition-colors",
         selected
@@ -440,7 +443,7 @@ function GridTile({
           ) : (
             <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-fg-muted">
               <Film size={20} />
-              {poster.failed && <span className="text-[10px] text-fg-faint">No preview</span>}
+              {poster.failed && <span className="text-[11px] text-fg-faint">No preview</span>}
             </div>
           )
         ) : (
@@ -464,12 +467,12 @@ function GridTile({
         {isVideo && (
           <>
             {isGif && (
-              <span className="pointer-events-none absolute bottom-1.5 left-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] font-medium text-white">
+              <span className="pointer-events-none absolute bottom-1.5 left-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[11px] font-medium text-white">
                 GIF
               </span>
             )}
             {poster.durationSec != null && (
-              <span className="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-white">
+              <span className="pointer-events-none absolute bottom-1.5 right-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-white">
                 {formatDuration(poster.durationSec)}
               </span>
             )}
@@ -551,7 +554,7 @@ function GridTile({
       </div>
 
       <div className="flex h-8 min-w-0 items-center gap-2 border-t border-line px-2.5 text-[11px] leading-4">
-        {item.isPinned && <Pin size={11} className="shrink-0 text-accent" aria-label="Pinned" />}
+        {item.isPinned && <Pin size={11} className="shrink-0 text-accent-text" aria-label="Pinned" />}
         <time
           dateTime={item.createdAt}
           title={new Date(item.createdAt).toLocaleString()}

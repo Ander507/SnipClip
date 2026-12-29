@@ -294,7 +294,7 @@ export function SnipSelector({
           />
           {!frozen && dragging && (
             <div
-              className="pointer-events-none absolute rounded bg-black/60 px-2 py-0.5 font-mono text-[11px] text-accent"
+              className="pointer-events-none absolute rounded bg-black/60 px-2 py-0.5 font-mono text-[11px] text-accent-text"
               style={{ left, top: Math.max(8, top - 26) }}
             >
               {Math.round(w)} × {Math.round(h)}
@@ -302,7 +302,7 @@ export function SnipSelector({
           )}
           {frozen && (
             <div
-              className="pointer-events-none absolute rounded bg-red-600/80 px-2 py-0.5 text-[10px] font-medium text-white"
+              className="pointer-events-none absolute rounded bg-red-600/80 px-2 py-0.5 text-[11px] font-medium text-white"
               style={{ left, top: Math.max(8, top - 22) }}
             >
               REC
@@ -322,7 +322,7 @@ export function SnipSelector({
               <button
                 type="button"
                 className={`rounded-md px-3 py-1 transition ${
-                  mode === "snip" ? "bg-accent/25 text-accent" : "hover:bg-white/10"
+                  mode === "snip" ? "bg-accent/25 text-accent-text" : "hover:bg-white/10"
                 }`}
                 onClick={() => setMode("snip")}
               >

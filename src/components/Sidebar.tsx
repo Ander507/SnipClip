@@ -118,7 +118,7 @@ export function Sidebar({
       collapsed ? "justify-center px-0" : "gap-2.5 px-2.5 text-left",
       active
         ? "bg-accent-soft font-medium text-fg"
-        : clsx("text-fg-muted hover:bg-hover", hoverAccent ? "hover:text-accent" : "hover:text-fg")
+        : clsx("text-fg-muted hover:bg-hover", hoverAccent ? "hover:text-accent-text" : "hover:text-fg")
     );
 
   // Mirrored below when the sidebar sits on the right
@@ -135,7 +135,7 @@ export function Sidebar({
       <nav className="flex flex-col gap-0.5">
         <div className={clsx("mb-2 flex items-center", collapsed ? "justify-center" : "justify-between px-2")}>
           {!collapsed && (
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-fg-muted">Library</p>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted">Library</p>
           )}
           <button
             type="button"
@@ -172,7 +172,7 @@ export function Sidebar({
               )}
               <Icon
                 size={15}
-                className={active && !color ? "text-accent" : undefined}
+                className={active && !color ? "text-accent-text" : undefined}
                 style={color ? { color } : undefined}
               />
               {!collapsed && <span>{label}</span>}
@@ -185,7 +185,7 @@ export function Sidebar({
                   <span
                     className={clsx(
                       "ml-auto text-[11px] tabular-nums",
-                      active ? "text-accent" : "text-fg-faint"
+                      active ? "text-accent-text" : "text-fg-faint"
                     )}
                   >
                     {n}
@@ -211,7 +211,7 @@ export function Sidebar({
           {!collapsed && (
             <>
               <span>{snipDelayEnabled ? "Snip (delayed)" : "Snip"}</span>
-              <kbd className="ml-auto rounded bg-accent-fg/15 px-1.5 text-[10px]">
+              <kbd className="ml-auto rounded bg-accent-fg/15 px-1.5 text-[11px]">
                 {snipHotkeyLabel}
               </kbd>
             </>

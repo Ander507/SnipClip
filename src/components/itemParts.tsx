@@ -142,7 +142,7 @@ export function SectionHeader({ label }: { label: string }) {
   return (
     <div
       role="presentation"
-      className="flex h-4 items-end px-1 text-[10px] font-semibold uppercase leading-none tracking-wider text-fg-muted"
+      className="flex h-4 items-end px-1 text-[11px] font-semibold uppercase leading-none tracking-wider text-fg-muted"
     >
       {label}
     </div>
@@ -254,12 +254,12 @@ export function ActionButton({
       className={clsx(
         "flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-hover",
         active
-          ? "text-accent"
+          ? "text-accent-text"
           : clsx(
               "text-fg-muted",
               tone === "danger" && "hover:text-danger",
               tone === "neutral" && "hover:text-fg",
-              tone === "accent" && "hover:text-accent"
+              tone === "accent" && "hover:text-accent-text"
             )
       )}
       onClick={(e: MouseEvent) => {

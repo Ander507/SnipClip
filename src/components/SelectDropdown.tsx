@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
 import clsx from "clsx";
 
 export interface SelectOption<T extends string = string> {
@@ -42,6 +42,9 @@ export function SelectDropdown<T extends string = string>({
   const buttonRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const listId = useId();
+  /** The choice the arrow keys are on. */
+  const [at, setAt] = useState(0);
+  const typed = useRef({ text: "", time: 0 });
   const selected = options.find((o) => o.value === value) ?? options[0];
 
   useLayoutEffect(() => {
@@ -88,16 +91,68 @@ export function SelectDropdown<T extends string = string>({
       if (rootRef.current?.contains(t) || listRef.current?.contains(t)) return;
       setOpen(false);
     }
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpen(false);
-    }
     document.addEventListener("mousedown", onDoc);
-    window.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("mousedown", onDoc);
-      window.removeEventListener("keydown", onKey);
     };
   }, [open]);
+
+  useEffect(() => {
+    if (open && pos) document.getElementById(`${listId}-${at}`)?.scrollIntoView({ block: "nearest" });
+  }, [open, pos, at, listId]);
+
+  function show() {
+    setAt(Math.max(0, options.findIndex((o) => o.value === value)));
+    setOpen(true);
+  }
+
+  function choose(index: number) {
+    const option = options[index];
+    if (option) onChange(option.value);
+    setOpen(false);
+  }
+
+  // The focus stays on the button, the menu only follows
+  function onKeyDown(e: React.KeyboardEvent) {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    const last = options.length - 1;
+    const moves: Record<string, number> = {
+      ArrowDown: Math.min(at + 1, last),
+      ArrowUp: Math.max(at - 1, 0),
+      Home: 0,
+      End: last,
+    };
+    const handled = () => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.nativeEvent.stopImmediatePropagation();
+    };
+    if (e.key in moves) {
+      handled();
+      if (open) setAt(moves[e.key]);
+      else show();
+    } else if (open && (e.key === "Enter" || e.key === " ")) {
+      handled();
+      choose(at);
+    } else if (open && e.key === "Escape") {
+      handled();
+      setOpen(false);
+    } else if (e.key === "Tab") {
+      setOpen(false);
+    } else if (e.key.length === 1 && e.key !== " ") {
+      handled();
+      const now = Date.now();
+      const fresh = now - typed.current.time > 700;
+      typed.current = { text: (fresh ? "" : typed.current.text) + e.key.toLowerCase(), time: now };
+      const { text } = typed.current;
+      // The same first letter again goes to the next one, more letters narrow it down
+      const from = text.length === 1 && open ? at + 1 : at;
+      const order = options.map((_, i) => (from + i) % options.length);
+      const hit = order.find((i) => options[i].label.toLowerCase().startsWith(text));
+      if (!open) show();
+      if (hit != null) setAt(hit);
+    }
+  }
 
   const menu =
     open &&
@@ -117,25 +172,25 @@ export function SelectDropdown<T extends string = string>({
         }}
         className="z-[1000] overflow-y-auto rounded-md border border-line bg-raised py-1 shadow-xl"
       >
-        {options.map((opt) => {
+        {options.map((opt, index) => {
           const active = opt.value === value;
           return (
-            <li key={opt.value} role="option" aria-selected={active}>
-              <button
-                type="button"
-                className={clsx(
-                  "flex w-full px-3 py-2 text-left text-[12px] transition",
-                  active
-                    ? "bg-hover text-fg"
-                    : "text-fg-secondary hover:bg-muted hover:text-fg"
-                )}
-                onClick={() => {
-                  onChange(opt.value);
-                  setOpen(false);
-                }}
-              >
-                {opt.label}
-              </button>
+            <li
+              key={opt.value}
+              id={`${listId}-${index}`}
+              role="option"
+              aria-selected={active}
+              className={clsx(
+                "flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-[12px]",
+                index === at ? "bg-hover text-fg" : "text-fg-secondary"
+              )}
+              onMouseEnter={() => setAt(index)}
+              // the button keeps the focus
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => choose(index)}
+            >
+              {opt.label}
+              {active && <Check size={13} className="shrink-0 text-accent-text" aria-hidden />}
             </li>
           );
         })}
@@ -149,11 +204,14 @@ export function SelectDropdown<T extends string = string>({
         ref={buttonRef}
         type="button"
         disabled={disabled}
+        role="combobox"
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={listId}
+        aria-activedescendant={open ? `${listId}-${at}` : undefined}
         aria-label={ariaLabel}
-        onClick={() => setOpen((v) => !v)}
+        onKeyDown={onKeyDown}
+        onClick={() => (open ? setOpen(false) : show())}
         className={clsx(
           "flex items-center justify-between gap-2 rounded-md border bg-inset px-3 py-2 text-left text-[12px] text-fg-secondary outline-none transition",
           wide ? "min-w-[11.5rem]" : "min-w-[7.5rem]",

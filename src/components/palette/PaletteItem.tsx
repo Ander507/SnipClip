@@ -74,8 +74,9 @@ export function PaletteItem({
   return (
     <div
       data-index={index}
-      role="button"
-      tabIndex={-1}
+      role="option"
+      id={`popup-clip-${item.id}`}
+      aria-selected={selected}
       title={isImage ? undefined : label.slice(0, 600)}
       className={clsx(
         "group flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2 text-left",
@@ -94,21 +95,22 @@ export function PaletteItem({
           style={{ width: THUMB_W, height: THUMB_H }}
         />
       ) : (
-        <span className={clsx("flex w-5 shrink-0 justify-center", selected ? "text-accent" : "text-fg-muted")}>
+        <span className={clsx("flex w-5 shrink-0 justify-center", selected ? "text-accent-text" : "text-fg-muted")}>
           <TypeIcon type={item.contentType} size={15} />
         </span>
       )}
       <span className="min-w-0 flex-1 truncate text-[13px]">
         {label}
-        {math?.result && <span className="text-accent"> = {math.result}</span>}
+        {math?.result && <span className="text-accent-text"> = {math.result}</span>}
       </span>
       <button
         type="button"
+        tabIndex={-1}
         title={item.isPinned ? "Unpin" : "Pin"}
         aria-label={item.isPinned ? "Unpin" : "Pin"}
         className={clsx(
           "flex h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-hover",
-          item.isPinned ? "text-accent" : "text-fg-muted",
+          item.isPinned ? "text-accent-text" : "text-fg-muted",
           !item.isPinned && !selected && "hidden"
         )}
         onClick={onTogglePin}
@@ -118,7 +120,7 @@ export function PaletteItem({
       <time
         dateTime={item.createdAt}
         title={sourceLabel(item) ? `Copied from ${sourceLabel(item)}` : undefined}
-        className="shrink-0 text-[11px] tabular-nums text-fg-muted"
+        className={clsx("shrink-0 text-[11px] tabular-nums", selected ? "text-fg" : "text-fg-muted")}
       >
         {when}
       </time>
@@ -131,7 +133,10 @@ export function PaletteItem({
           index < 9 && (
             <kbd
               title={`Ctrl+${index + 1} pastes this clip`}
-              className="flex h-5 w-5 items-center justify-center rounded-sm border border-line-strong font-sans text-[11px] tabular-nums text-fg-muted"
+              className={clsx(
+                "flex h-5 w-5 items-center justify-center rounded-sm border border-line-strong font-sans text-[11px] tabular-nums",
+                selected ? "text-fg" : "text-fg-muted"
+              )}
             >
               {index + 1}
             </kbd>

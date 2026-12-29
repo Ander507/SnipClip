@@ -152,17 +152,58 @@ export function accentHex(accent: AccentColor): string {
   return ACCENTS.find((a) => a.id === accent)?.hex ?? ACCENTS[0].hex;
 }
 
-/** Black or white — whichever reads better on `hex` (WCAG relative luminance). */
-export function contrastFg(hex: string): "#000000" | "#ffffff" {
-  const rgb = parseHex(hex);
-  if (!rgb) return "#000000";
-  const [r, g, b] = rgb.map((c) => {
+/** WCAG relative luminance, 0 (black) to 1 (white). */
+function luminance(hex: string): number {
+  const [r, g, b] = (parseHex(hex) ?? [0, 0, 0]).map((c) => {
     const s = c / 255;
     return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
   });
-  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** WCAG contrast ratio, 1 to 21. Text needs 4.5. */
+export function contrast(a: string, b: string): number {
+  const [dark, light] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+  return (light + 0.05) / (dark + 0.05);
+}
+
+/** Black or white — whichever reads better on `hex`. */
+export function contrastFg(hex: string): "#000000" | "#ffffff" {
   // Contrast vs black beats contrast vs white above ~0.179
-  return luminance > 0.179 ? "#000000" : "#ffffff";
+  return luminance(hex) > 0.179 ? "#000000" : "#ffffff";
+}
+
+/** `color`, moved toward black or white only as far as it takes to be read on all of `surfaces`. */
+function readable(color: string, surfaces: string[], ratio = 4.5): string {
+  const from = parseHex(color);
+  if (!from) return color;
+  const lightest = Math.max(...surfaces.map(luminance));
+  const to = lightest > 0.179 ? 0 : 255;
+  for (let step = 0; step <= 50; step++) {
+    const hex = `#${from.map((c) => Math.round(c + ((to - c) * step) / 50).toString(16).padStart(2, "0")).join("")}`;
+    if (surfaces.every((s) => contrast(hex, s) >= ratio)) return hex;
+  }
+  return to === 0 ? "#000000" : "#ffffff";
+}
+
+function surfacesOf(c: Omit<BaseColors, "scroll">): string[] {
+  return [c.app, c.raised, c.hover, c.muted, c.inset];
+}
+
+/** Quiet text stays quiet, but can be read. Not for colors someone picked themselves. */
+function withReadableText<T extends BaseColors>(c: T): T {
+  const on = surfacesOf(c);
+  return {
+    ...c,
+    fgMuted: readable(c.fgMuted, on, 5.2),
+    fgFaint: readable(c.fgFaint, on),
+    danger: readable(c.danger, on),
+  };
+}
+
+/** The accent for text and small icons. Many accents are too light for that on a light theme. */
+export function accentText(colors: ThemeCustomColors): string {
+  return readable(colors.accent, surfacesOf(colors));
 }
 
 function accentPair(accent: AccentColor): { accent: string; accentFg: string } {
@@ -175,7 +216,7 @@ export function getPresetThemeColors(
   accent: AccentColor
 ): ThemeCustomColors {
   const base = mode === "light" ? LIGHT_BASE : DARK_BASE;
-  return { ...base, ...accentPair(accent) };
+  return { ...withReadableText(base), ...accentPair(accent) };
 }
 
 export function resolveThemeMode(pref: ThemePreference): ThemeMode {
@@ -462,7 +503,7 @@ export const THEME_PRESETS: ThemePreset[] = [
 /** Full color set a gallery preset paints with (for preview swatches and applying). */
 export function presetColors(preset: ThemePreset): ThemeCustomColors {
   if (!preset.colors) return getPresetThemeColors(preset.mode, preset.accent);
-  return { ...preset.colors, ...accentPair(preset.accent) };
+  return { ...withReadableText(preset.colors), ...accentPair(preset.accent) };
 }
 
 /** Apply a gallery preset onto settings — keeps glass/translucency/wallpaper as they are. */
@@ -587,10 +628,13 @@ export function applyTheme(
   syncThemeBackground(bg);
 
   const base = getPresetThemeColors(mode, settings.accentColor);
-  const colors: ThemeCustomColors =
-    settings.themeUseCustom && settings.themeCustom
-      ? { ...base, ...settings.themeCustom }
-      : base;
+  const custom = settings.themeUseCustom ? settings.themeCustom : null;
+  // A gallery theme saved before its text was made readable, and not edited since
+  const gallery = THEME_PRESETS.find(
+    ({ colors: c }) =>
+      c && custom && (Object.keys(c) as (keyof BaseColors)[]).every((k) => custom[k]?.toLowerCase() === c[k].toLowerCase())
+  );
+  const colors: ThemeCustomColors = { ...base, ...custom, ...(gallery?.colors && withReadableText(gallery.colors)) };
 
   // Always inline — accents can be any hex now, so the [data-accent] CSS presets can't cover them.
   for (const key of Object.keys(THEME_CSS_VARS) as ThemeTokenKey[]) {
@@ -601,6 +645,7 @@ export function applyTheme(
     }
     root.style.setProperty(THEME_CSS_VARS[key], value);
   }
+  root.style.setProperty("--sc-accent-text", accentText({ ...base, ...colors }));
 }
 
 /** Apply theme from persisted app settings (custom colors, glass, wallpaper). */

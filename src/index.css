@@ -31,6 +31,7 @@
   --color-fg-faint: var(--sc-fg-faint);
   --color-accent: var(--sc-accent);
   --color-accent-fg: var(--sc-accent-fg);
+  --color-accent-text: var(--sc-accent-text, var(--sc-accent));
   --color-accent-soft: var(--sc-accent-soft);
   --color-danger: var(--sc-danger);
   --color-scroll: var(--sc-scroll);
@@ -48,7 +49,7 @@
   --sc-fg: #eff2f1;
   --sc-fg-secondary: #d8dddb;
   --sc-fg-muted: #abb4b2;
-  --sc-fg-faint: #8f9896;
+  --sc-fg-faint: #969e9c;
   --sc-danger: #ff7a70;
   --sc-scroll: #525859;
   --sc-accent: #5fe0bd;
@@ -66,9 +67,9 @@
   --sc-line-strong: #cfcfcf;
   --sc-fg: #1a1a1a;
   --sc-fg-secondary: #2a2a2a;
-  --sc-fg-muted: #6b6b6b;
-  --sc-fg-faint: #707070;
-  --sc-danger: #d13438;
+  --sc-fg-muted: #5e5e5e;
+  --sc-fg-faint: #676767;
+  --sc-danger: #c03034;
   --sc-scroll: #c4c4c4;
 }
 
@@ -357,12 +358,12 @@ input[type="checkbox"] {
 /*
  * Keyboard focus ring: the one definition for every interactive element in the main window
  * (cards, tiles, icon buttons, links, inputs). Base layer, so a component's own `outline-none`
- * utility still wins; frameless windows (popup, snip, recorder, video editor) are excluded.
+ * utility still wins; the other frameless windows (snip, recorder, video editor) are excluded.
  */
 @layer base {
-  html:not(.popup-mode):not(.snip-mode):not(.recorder-mode):not(.video-editor-mode)
+  html:not(.snip-mode):not(.recorder-mode):not(.video-editor-mode)
     :focus-visible {
-    outline: 2px solid var(--sc-accent);
+    outline: 2px solid var(--sc-accent-text, var(--sc-accent));
     outline-offset: 2px;
   }
 }

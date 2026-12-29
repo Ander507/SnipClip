@@ -137,7 +137,7 @@ export function ClipBar({
         label={item.isPinned ? "Unpin" : "Pin"}
         hint={`${item.isPinned ? "Unpin" : "Pin"} (Ctrl+P)`}
         pressed={item.isPinned}
-        icon={<Pin size={14} className={item.isPinned ? "text-accent" : undefined} />}
+        icon={<Pin size={14} className={item.isPinned ? "text-accent-text" : undefined} />}
         onClick={() => actions.pin(item.id)}
       />
       <BarButton

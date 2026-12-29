@@ -1,3 +1,4 @@
+import { useModal } from "../../lib/useModal";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -60,6 +61,7 @@ const CINEMA_VARS = (() => {
     if (key === "accent" || key === "accentFg") continue;
     vars[THEME_CSS_VARS[key]] = dark[key];
   }
+  vars["--sc-accent-text"] = "var(--sc-accent)"; // may be darkened for a light app theme
   return vars as CSSProperties;
 })();
 
@@ -114,7 +116,7 @@ function IconBtn({
       className={clsx(
         "flex h-8 w-8 items-center justify-center rounded-md transition-colors hover:bg-hover disabled:pointer-events-none disabled:opacity-40",
         danger ? "text-fg-secondary hover:text-danger" : "text-fg-secondary hover:text-fg",
-        active && "text-accent hover:text-accent"
+        active && "text-accent-text hover:text-accent-text"
       )}
     >
       {children}
@@ -163,6 +165,8 @@ export function MediaViewer(props: MediaViewerProps) {
       }
     };
   }, []);
+
+  useModal(rootRef);
 
   // ---- fullscreen -------------------------------------------------------------------
   const toggleFullscreen = useCallback(async () => {

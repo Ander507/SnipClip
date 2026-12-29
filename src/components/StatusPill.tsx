@@ -36,7 +36,7 @@ const ACTION =
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="px-1 py-1">
-      <div className="px-2 pb-0.5 pt-1 text-[10px] font-medium uppercase tracking-wide text-fg-faint">
+      <div className="px-2 pb-0.5 pt-1 text-[11px] font-medium uppercase tracking-wide text-fg-faint">
         {title}
       </div>
       {children}

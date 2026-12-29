@@ -219,13 +219,13 @@ export function RecordControls({
         </>
       )}
 
-      <div className="ml-1 flex overflow-hidden rounded-md border border-line text-[10px]">
+      <div className="ml-1 flex overflow-hidden rounded-md border border-line text-[11px]">
         <button
           type="button"
           disabled={recording}
           onClick={() => setFormat("gif")}
           className={`px-2 py-0.5 transition ${
-            format === "gif" ? "bg-accent/30 text-accent" : "text-fg-muted hover:bg-hover"
+            format === "gif" ? "bg-accent/30 text-accent-text" : "text-fg-muted hover:bg-hover"
           } disabled:opacity-40`}
         >
           GIF
@@ -235,7 +235,7 @@ export function RecordControls({
           disabled={recording}
           onClick={() => setFormat("mp4")}
           className={`px-2 py-0.5 transition ${
-            format === "mp4" ? "bg-accent/30 text-accent" : "text-fg-muted hover:bg-hover"
+            format === "mp4" ? "bg-accent/30 text-accent-text" : "text-fg-muted hover:bg-hover"
           } disabled:opacity-40`}
         >
           MP4
@@ -250,7 +250,7 @@ export function RecordControls({
         onClick={() => setSystemAudio((enabled) => !enabled)}
         className={`rounded-md border border-line p-1 transition ${
           systemAudio && format === "mp4"
-            ? "bg-accent/30 text-accent"
+            ? "bg-accent/30 text-accent-text"
             : "text-fg-muted hover:bg-hover"
         } disabled:opacity-30`}
       >

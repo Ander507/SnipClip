@@ -51,7 +51,7 @@ export function TitleBar({
           SnipClip
         </span>
         {compactDock && (
-          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-fg-muted">
+          <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium uppercase tracking-wide text-fg-muted">
             Dock
           </span>
         )}
@@ -74,7 +74,7 @@ export function TitleBar({
             className={clsx(
               "flex h-7 w-7 items-center justify-center rounded-md transition-colors",
               paused
-                ? "bg-accent-soft text-accent"
+                ? "bg-accent-soft text-accent-text"
                 : "text-fg-muted hover:bg-hover hover:text-fg"
             )}
             onClick={onTogglePause}
@@ -90,7 +90,7 @@ export function TitleBar({
             className={clsx(
               "flex h-7 w-7 items-center justify-center rounded-md transition-colors",
               compactDock
-                ? "bg-accent-soft text-accent"
+                ? "bg-accent-soft text-accent-text"
                 : "text-fg-muted hover:bg-hover hover:text-fg"
             )}
             onClick={onToggleCompact}
@@ -106,7 +106,7 @@ export function TitleBar({
             className={clsx(
               "flex h-7 w-7 items-center justify-center rounded-md transition-colors",
               alwaysOnTop
-                ? "bg-accent-soft text-accent"
+                ? "bg-accent-soft text-accent-text"
                 : "text-fg-muted hover:bg-hover hover:text-fg"
             )}
             onClick={onToggleAlwaysOnTop}

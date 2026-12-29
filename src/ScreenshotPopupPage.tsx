@@ -162,7 +162,7 @@ export function ScreenshotPopupPage() {
               className="h-full w-full object-cover transition group-hover:scale-[1.02]"
             />
           ) : (
-            <div className="flex h-full items-center justify-center text-[10px] text-fg-muted">
+            <div className="flex h-full items-center justify-center text-[11px] text-fg-muted">
               {isVideo ? "Video" : isGif ? "GIF" : "Screenshot"}
             </div>
           )}

@@ -74,7 +74,7 @@ export function ClipboardList({
     return (
       <div className="flex flex-1 flex-col items-center justify-center px-8 text-center">
         <div className="rounded-lg border border-line bg-raised px-10 py-12">
-          <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-md bg-muted text-accent">
+          <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-md bg-muted text-accent-text">
             <Copy size={18} />
           </div>
           <p className="text-sm font-medium text-fg-secondary">Your library is empty</p>
@@ -254,9 +254,11 @@ function ItemRows({
   return (
     <div
       ref={parentRef}
-      className="min-h-0 flex-1 overflow-y-auto px-4"
+      className="min-h-0 flex-1 overflow-y-auto px-4 focus-visible:-outline-offset-2"
       role="listbox"
       aria-label="Clipboard history"
+      tabIndex={0}
+      aria-activedescendant={selectedId == null ? undefined : `clip-${selectedId}`}
     >
       <div className="relative w-full" style={{ height: `${virtualizer.getTotalSize()}px` }}>
         {virtualizer.getVirtualItems().map((virtualRow) => {

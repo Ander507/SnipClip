@@ -290,7 +290,7 @@ export function VideoEditorModal({
         className="flex h-10 shrink-0 items-center justify-between border-b border-line px-3"
       >
         <div data-tauri-drag-region className="flex items-center gap-2 pl-1">
-          <Film size={14} className="text-accent" />
+          <Film size={14} className="text-accent-text" />
           <span className="text-xs font-semibold tracking-wide text-fg-secondary">
             Video editor
           </span>
@@ -366,7 +366,7 @@ export function VideoEditorModal({
             className={clsx(
               "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition",
               muteAudio
-                ? "border-accent/40 bg-accent-soft text-accent"
+                ? "border-accent/40 bg-accent-soft text-accent-text"
                 : "border-line bg-raised text-fg-secondary hover:bg-hover"
             )}
             onClick={() => setMuteAudio((m) => !m)}
@@ -380,7 +380,7 @@ export function VideoEditorModal({
             className={clsx(
               "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition",
               cropEnabled
-                ? "border-accent/40 bg-accent-soft text-accent"
+                ? "border-accent/40 bg-accent-soft text-accent-text"
                 : "border-line bg-raised text-fg-secondary hover:bg-hover"
             )}
             onClick={() => setCropEnabled((c) => !c)}
@@ -394,7 +394,7 @@ export function VideoEditorModal({
               type="button"
               className={clsx(
                 "rounded px-2.5 py-1 transition",
-                outputFormat === "mp4" ? "bg-accent/25 text-accent" : "text-fg-muted hover:text-fg"
+                outputFormat === "mp4" ? "bg-accent/25 text-accent-text" : "text-fg-muted hover:text-fg"
               )}
               onClick={() => setOutputFormat("mp4")}
               disabled={busy}
@@ -405,7 +405,7 @@ export function VideoEditorModal({
               type="button"
               className={clsx(
                 "rounded px-2.5 py-1 transition",
-                outputFormat === "gif" ? "bg-accent/25 text-accent" : "text-fg-muted hover:text-fg"
+                outputFormat === "gif" ? "bg-accent/25 text-accent-text" : "text-fg-muted hover:text-fg"
               )}
               onClick={() => setOutputFormat("gif")}
               disabled={busy}

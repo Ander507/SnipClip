@@ -475,6 +475,9 @@ export function CommandPalette() {
       switchTab(TABS[(at + (e.shiftKey ? -1 : 1) + TABS.length) % TABS.length].id);
       return;
     }
+    // A focused button owns these keys. Clicks never focus one, see the panel's onMouseDown.
+    const onButton = e.target instanceof HTMLButtonElement;
+    if (onButton && ["Enter", " ", "Tab"].includes(e.key) && !e.ctrlKey) return;
     if (tab !== "clipboard") {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -512,6 +515,8 @@ export function CommandPalette() {
       return;
     }
     if (e.key === "Tab") {
+      // Without a paste style to change it moves on, like anywhere else
+      if (options.length === 0 || (e.shiftKey && !transform)) return;
       e.preventDefault();
       cycleTransform(e.shiftKey ? -1 : 1);
       return;
@@ -614,7 +619,11 @@ export function CommandPalette() {
                 }
               : null),
         }}
-        onMouseDown={(e) => e.stopPropagation()}
+        onMouseDown={(e) => {
+          e.stopPropagation();
+          // Keep the focus in the search box, so that Enter still pastes after a click
+          if ((e.target as HTMLElement).closest("button, [role=option]")) e.preventDefault();
+        }}
       >
         {/* Drag handle + tabs — like the Win+V header */}
         <div
@@ -664,6 +673,14 @@ export function CommandPalette() {
           <input
             ref={inputRef}
             type="text"
+            {...(tab === "clipboard" && {
+              role: "combobox",
+              "aria-autocomplete": "list" as const,
+              "aria-expanded": results.length > 0,
+              "aria-controls": "popup-clips",
+              "aria-activedescendant": results[selected] && `popup-clip-${results[selected].id}`,
+            })}
+            aria-label={TABS.find((t) => t.id === tab)?.placeholder}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={TABS.find((t) => t.id === tab)?.placeholder}
@@ -749,7 +766,13 @@ export function CommandPalette() {
           )}
         </div>
 
-        <div ref={listRef} className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-2 pt-1">
+        <div
+          ref={listRef}
+          id="popup-clips"
+          tabIndex={-1} // browsers make scrolling boxes a Tab stop
+          role={results.length > 0 ? "listbox" : undefined}
+          aria-label="Clipboard history"
+          className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-2 pt-1">
           {loading && results.length === 0 ? (
             <p className="px-1 py-4 text-center text-[12px] text-fg-muted">Loading…</p>
           ) : results.length === 0 ? (
@@ -811,7 +834,7 @@ export function CommandPalette() {
               ))}
             </div>
             {preview && (
-              <p className="mt-1 max-h-10 overflow-hidden whitespace-pre-wrap break-words px-1 font-mono text-[10px] leading-snug text-accent/90">
+              <p className="mt-1 max-h-10 overflow-hidden whitespace-pre-wrap break-words px-1 font-mono text-[11px] leading-snug text-accent-text/90">
                 {preview.slice(0, 220)}
               </p>
             )}
@@ -835,7 +858,7 @@ export function CommandPalette() {
           </p>
         )}
 
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-line px-3 py-2 text-[10px] text-fg-faint">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-line px-3 py-2 text-[11px] text-fg-faint">
           <span className="truncate" title={footerTitle}>
             {footerHint}
           </span>

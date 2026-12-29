@@ -140,6 +140,7 @@ export function GifPanel({ query, setQuery, keyRef, onInsert, onOpenSettings }: 
     <button
       key={`${index < (showRecents ? recents.length : 0) ? "r" : "g"}:${gif.id}`}
       type="button"
+      tabIndex={-1}
       data-pick-index={index}
       title={gif.title || "GIF"}
       aria-label={gif.title || "GIF"}
@@ -159,7 +160,7 @@ export function GifPanel({ query, setQuery, keyRef, onInsert, onOpenSettings }: 
       />
       {busyId === gif.id && (
         <span className="absolute inset-0 flex items-center justify-center bg-raised/70">
-          <LoaderCircle size={18} className="animate-spin text-accent" />
+          <LoaderCircle size={18} className="animate-spin text-accent-text" />
         </span>
       )}
     </button>
@@ -188,7 +189,7 @@ export function GifPanel({ query, setQuery, keyRef, onInsert, onOpenSettings }: 
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
         {keyMissing || keyInvalid ? (
           <div className="mx-1 mt-4 space-y-3 rounded-xl border border-line bg-muted p-4 text-center">
-            <KeyRound size={20} className="mx-auto text-accent" />
+            <KeyRound size={20} className="mx-auto text-accent-text" />
             <p className="text-[12.5px] font-medium text-fg-secondary">
               {keyMissing ? "GIFs need a free KLIPY key" : "KLIPY didn't accept the API key"}
             </p>

@@ -71,6 +71,7 @@ export const ClipTile = memo(function ClipTile({
   return (
     <div
       role="option"
+      id={`clip-${item.id}`}
       aria-selected={selected}
       aria-label={[facts.kindLabel, media ? facts.size : facts.title, source && `from ${source}`, time]
         .filter(Boolean)
@@ -101,7 +102,7 @@ export const ClipTile = memo(function ClipTile({
             className={clsx(
               "line-clamp-(--lines) whitespace-pre-wrap break-words text-[12px] leading-[17px]",
               facts.kind === "code" && "font-mono text-[11px]",
-              facts.kind === "link" ? "text-accent" : "text-fg"
+              facts.kind === "link" ? "text-accent-text" : "text-fg"
             )}
             // Whole lines only: a line cut in half looks broken
             style={{ "--lines": Math.max(1, Math.floor((h - 38) / 17)) } as CSSProperties}
@@ -113,7 +114,7 @@ export const ClipTile = memo(function ClipTile({
           <p className="mt-auto flex shrink-0 items-center gap-1.5 truncate text-[11px] leading-4 text-fg-muted">
             <TypeIcon type={facts.kind} isCode={facts.kind === "code"} size={11} />
             <span className="truncate">{time}</span>
-            {item.isPinned && <Pin size={11} className="ml-auto shrink-0 text-accent" aria-label="Pinned" />}
+            {item.isPinned && <Pin size={11} className="ml-auto shrink-0 text-accent-text" aria-label="Pinned" />}
           </p>
         </div>
       )}
@@ -136,6 +137,7 @@ export const ClipRow = memo(function ClipRow({ item, selected, now, dated, onSel
   return (
     <div
       role="option"
+      id={`clip-${item.id}`}
       aria-selected={selected}
       data-id={item.id}
       onClick={() => onSelect(item.id)}
@@ -148,7 +150,7 @@ export const ClipRow = memo(function ClipRow({ item, selected, now, dated, onSel
       <span
         className={clsx(
           "relative flex h-7 w-9 shrink-0 items-center justify-center overflow-hidden rounded-sm",
-          media ? "bg-inset" : selected ? "text-accent" : "text-fg-muted"
+          media ? "bg-inset" : selected ? "text-accent-text" : "text-fg-muted"
         )}
       >
         {media ? (
@@ -160,7 +162,7 @@ export const ClipRow = memo(function ClipRow({ item, selected, now, dated, onSel
       <span className={clsx("min-w-0 flex-1 truncate", facts.kind === "code" && "font-mono text-[12px]")}>
         {facts.title}
       </span>
-      {item.isPinned && <Pin size={12} className="shrink-0 text-accent" aria-label="Pinned" />}
+      {item.isPinned && <Pin size={12} className="shrink-0 text-accent-text" aria-label="Pinned" />}
       <time
         dateTime={item.createdAt}
         title={new Date(item.createdAt).toLocaleString()}

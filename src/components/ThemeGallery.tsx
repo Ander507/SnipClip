@@ -56,7 +56,7 @@ export function ThemeGallery({ draft, onPick }: Props) {
             </div>
             <div className="flex items-center justify-between gap-1 border-t border-line bg-raised px-2 py-1.5">
               <span className="truncate text-[11px] font-medium text-fg-secondary">{preset.name}</span>
-              {active && <Check size={12} className="shrink-0 text-accent" />}
+              {active && <Check size={12} className="shrink-0 text-accent-text" />}
             </div>
           </button>
         );

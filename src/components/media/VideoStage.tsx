@@ -616,7 +616,7 @@ function CtlBtn({
       onClick={onClick}
       className={clsx(
         "flex h-8 w-8 items-center justify-center rounded-md transition-colors hover:bg-white/15",
-        active ? "text-accent" : "text-white/90"
+        active ? "text-accent-text" : "text-white/90"
       )}
     >
       {children}

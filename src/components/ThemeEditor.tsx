@@ -72,7 +72,7 @@ function ColorRow({
     <div className="flex items-center justify-between gap-3 py-2">
       <div className="min-w-0">
         <span className="block text-[12px] text-fg-secondary">{label}</span>
-        {hint && <span className="text-[10px] text-fg-faint">{hint}</span>}
+        {hint && <span className="text-[11px] text-fg-faint">{hint}</span>}
       </div>
       <div className="flex shrink-0 items-center gap-2">
         <input
@@ -87,7 +87,7 @@ function ColorRow({
             }
           }}
           onBlur={() => setText(value)}
-          className="w-[88px] rounded border border-line bg-inset px-2 py-1 font-mono text-[10px] text-fg-secondary outline-none focus:border-accent"
+          className="w-[88px] rounded border border-line bg-inset px-2 py-1 font-mono text-[11px] text-fg-secondary outline-none focus:border-accent"
           spellCheck={false}
         />
         <ColorPicker
@@ -349,7 +349,7 @@ export function ThemeEditor({ draft, setDraft }: Props) {
               <div key={group.title}>
                 {gi > 0 && <div className="mx-4 h-px bg-line" />}
                 <div className="px-4 pb-2 pt-3">
-                  <h4 className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+                  <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
                     {group.title}
                   </h4>
                   {group.tokens.map((token) => (
@@ -423,7 +423,7 @@ export function ThemeEditor({ draft, setDraft }: Props) {
                 className="min-w-0 flex-1 text-left"
               >
                 <span className="block truncate text-[12px] text-fg-secondary">{pack.name}</span>
-                <span className="text-[10px] text-fg-faint">
+                <span className="text-[11px] text-fg-faint">
                   {pack.themeMode}
                   {pack.glassmorphic ? " · glass" : ""}
                   {pack.translucency ? ` · ${pack.translucency}%` : ""}

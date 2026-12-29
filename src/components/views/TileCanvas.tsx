@@ -121,7 +121,9 @@ export function TileCanvas({
       ref={boxRef}
       role="listbox"
       aria-label="Clipboard history"
-      className={`min-h-0 flex-1 overflow-y-auto ${className ?? ""}`}
+      tabIndex={0}
+      aria-activedescendant={selectedId == null ? undefined : `clip-${selectedId}`}
+      className={`min-h-0 flex-1 overflow-y-auto focus-visible:-outline-offset-2 ${className ?? ""}`}
       onScroll={(e) => setTop(Math.floor(e.currentTarget.scrollTop / STEP) * STEP)}
     >
       <div ref={sizerRef} className="relative w-full" style={{ height: placed.height }}>

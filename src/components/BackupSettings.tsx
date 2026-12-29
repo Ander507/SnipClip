@@ -103,7 +103,7 @@ export function BackupSettings() {
   return (
     <>
       <div>
-        <h3 className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+        <h3 className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
           <Download size={11} /> Backup and restore
         </h3>
         <p className="mt-1 text-[12px] text-fg-muted">

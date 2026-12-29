@@ -17,7 +17,7 @@ interface Props {
 export function EmptyState({ icon, title, body, action, secondary }: Props) {
   return (
     <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-8 py-10 text-center">
-      <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-muted text-accent">
+      <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-muted text-accent-text">
         {icon}
       </div>
       <h2 className="mt-4 text-[14px] font-semibold text-fg">{title}</h2>

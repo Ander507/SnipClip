@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useModal } from "../lib/useModal";
 import { Download } from "lucide-react";
 import { cancelFfmpegDownload, ffmpegStatus, installFfmpeg, type FfmpegStatus } from "../lib/api";
 
@@ -74,6 +75,8 @@ function Progress({ info }: { info: FfmpegStatus }) {
 /** Asked the first time something needs ffmpeg. */
 export function VideoToolsDialog({ recordKey, onClose }: { recordKey: string; onClose: () => void }) {
   const { info, error, busy, install } = useFfmpeg();
+  const boxRef = useRef<HTMLDivElement>(null);
+  useModal(boxRef, info != null);
   const ready = info?.path != null;
 
   useEffect(() => {
@@ -90,7 +93,9 @@ export function VideoToolsDialog({ recordKey, onClose }: { recordKey: string; on
   return (
     <div className="fixed inset-0 z-[900] flex items-center justify-center bg-black/60 p-6 select-none">
       <div
+        ref={boxRef}
         role="dialog"
+        tabIndex={-1}
         aria-modal="true"
         aria-labelledby="video-tools-title"
         className="w-full max-w-sm rounded-xl border border-line-strong bg-raised p-5 shadow-2xl"

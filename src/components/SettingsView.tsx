@@ -220,7 +220,7 @@ function SectionHeading({
 }) {
   return (
     <div>
-      <h3 className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+      <h3 className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
         {Icon && <Icon size={11} />} {title}
       </h3>
       {children && <p className="mt-1 text-[12px] text-fg-muted">{children}</p>}
@@ -932,7 +932,7 @@ export function SettingsView({
                   : "text-fg-muted hover:bg-muted hover:text-fg"
               )}
             >
-              <Icon size={13} className={activeSection === id ? "text-accent" : undefined} />
+              <Icon size={13} className={activeSection === id ? "text-accent-text" : undefined} />
               <span className="truncate">{label}</span>
             </button>
           ))}
@@ -950,7 +950,7 @@ export function SettingsView({
 
         <SettingsSection id="appearance" query={search}>
           <div>
-            <h3 className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+            <h3 className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
               <Palette size={11} /> Appearance
             </h3>
             <p className="mt-1 text-[12px] text-fg-muted">
@@ -1216,7 +1216,7 @@ export function SettingsView({
 
         <SettingsSection id="tabs" query={search}>
           <div>
-            <h3 className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+            <h3 className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
               <LayoutGrid size={11} /> Library tabs
             </h3>
             <p className="mt-1 text-[12px] text-fg-muted">
@@ -1267,9 +1267,9 @@ export function SettingsView({
                         className={clsx(
                           "rounded p-1 transition",
                           isAll
-                            ? "cursor-default text-accent opacity-60"
+                            ? "cursor-default text-accent-text opacity-60"
                             : enabled
-                              ? "text-accent hover:bg-hover"
+                              ? "text-accent-text hover:bg-hover"
                               : "text-fg-faint hover:text-fg"
                         )}
                       >
@@ -1409,7 +1409,7 @@ export function SettingsView({
 
         <SettingsSection id="ignore" query={search}>
           <div>
-            <h3 className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+            <h3 className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
               <Ban size={11} /> Clipboard ignore list
             </h3>
             <p className="mt-1 text-[12px] text-fg-muted">
@@ -1509,9 +1509,9 @@ export function SettingsView({
                     key={app}
                     type="button"
                     onClick={() => addIgnoreName(app)}
-                    className="inline-flex items-center gap-1 rounded-md border border-line bg-inset px-2 py-0.5 font-mono text-[10px] text-fg-muted transition hover:border-accent hover:text-accent"
+                    className="inline-flex items-center gap-1 rounded-md border border-line bg-inset px-2 py-0.5 font-mono text-[11px] text-fg-muted transition hover:border-accent hover:text-accent-text"
                   >
-                    <span className="text-accent">+</span>
+                    <span className="text-accent-text">+</span>
                     {app}
                   </button>
                 ))}
@@ -1526,7 +1526,7 @@ export function SettingsView({
                     key={hint}
                     type="button"
                     onClick={() => addIgnoreName(hint)}
-                    className="rounded-md border border-dashed border-line px-2 py-0.5 font-mono text-[10px] text-fg-faint hover:border-accent hover:text-accent"
+                    className="rounded-md border border-dashed border-line px-2 py-0.5 font-mono text-[11px] text-fg-faint hover:border-accent hover:text-accent-text"
                   >
                     + {hint}
                   </button>
@@ -1540,7 +1540,7 @@ export function SettingsView({
 
         <SettingsSection id="startup" query={search}>
           <div>
-            <h3 className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+            <h3 className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
               <Power size={11} /> Startup
             </h3>
             <p className="mt-1 text-[12px] text-fg-muted">
@@ -1603,7 +1603,7 @@ export function SettingsView({
                     className={clsx(
                       "rounded-md border px-2.5 py-1 font-mono text-[11px] transition",
                       draft.hotkeyRecord === preset.value
-                        ? "border-accent bg-accent-soft text-accent"
+                        ? "border-accent bg-accent-soft text-accent-text"
                         : "border-line bg-raised text-fg-muted hover:border-line-strong hover:text-fg"
                     )}
                   >
@@ -1642,7 +1642,7 @@ export function SettingsView({
                 className={clsx(
                   "rounded-md border px-2.5 py-1 font-mono text-[11px] transition",
                   draft.hotkeyDock === preset.value
-                    ? "border-accent bg-accent-soft text-accent"
+                    ? "border-accent bg-accent-soft text-accent-text"
                     : "border-line bg-raised text-fg-muted hover:border-line-strong hover:text-fg"
                 )}
               >
@@ -1661,7 +1661,7 @@ export function SettingsView({
                 className={clsx(
                   "rounded-md border px-2.5 py-1 font-mono text-[11px] transition",
                   draft.hotkeySnip === preset.value
-                    ? "border-accent bg-accent-soft text-accent"
+                    ? "border-accent bg-accent-soft text-accent-text"
                     : "border-line bg-raised text-fg-muted hover:border-line-strong hover:text-fg"
                 )}
               >
@@ -1670,7 +1670,7 @@ export function SettingsView({
             ))}
           </div>
           {capturing && (
-            <p className="text-[12px] text-accent">Listening for a shortcut… Esc to cancel</p>
+            <p className="text-[12px] text-accent-text">Listening for a shortcut… Esc to cancel</p>
           )}
         </SettingsSection>
 
@@ -2116,7 +2116,7 @@ export function SettingsView({
 
         <SettingsSection id="cleanup" query={search}>
           <div>
-            <h3 className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+            <h3 className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
               <Trash2 size={11} /> Vault &amp; storage cleanup
             </h3>
             <p className="mt-1 text-[12px] text-fg-muted">
@@ -2195,7 +2195,7 @@ export function SettingsView({
 
         <SettingsSection id="updates" query={search}>
           <div>
-            <h3 className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+            <h3 className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
               <RefreshCw size={11} /> App updates
             </h3>
             <p className="mt-1 text-[12px] text-fg-muted">
@@ -2237,7 +2237,7 @@ export function SettingsView({
                   className={clsx(
                     "block text-[12px] leading-relaxed",
                     availableVersion
-                      ? "font-medium text-accent"
+                      ? "font-medium text-accent-text"
                       : updateStatus.toLowerCase().includes("fail") ||
                           updateStatus.toLowerCase().includes("could not") ||
                           updateStatus.toLowerCase().includes("no update feed") ||
@@ -2436,7 +2436,7 @@ function HotkeyRow({
         className={clsx(
           "min-w-[150px] rounded-md border px-3 py-2 font-mono text-[12px] transition",
           active
-            ? "border-accent bg-accent-soft text-accent"
+            ? "border-accent bg-accent-soft text-accent-text"
             : "border-line bg-inset text-fg-secondary hover:border-line-strong"
         )}
       >

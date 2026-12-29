@@ -183,6 +183,7 @@ export function ClipboardItemRow({
   return (
     <div
       role="option"
+      id={`clip-${item.id}`}
       aria-selected={selected}
       className={clsx(
         "group relative flex w-full cursor-pointer rounded-xl border transition-colors",
@@ -277,7 +278,7 @@ export function ClipboardItemRow({
               <button
                 type="button"
                 title="Copy result"
-                className="inline-flex min-h-6 max-w-full items-center gap-1.5 rounded-md border border-accent/30 bg-accent-soft px-2 py-1 text-[11px] font-medium text-accent transition hover:brightness-110"
+                className="inline-flex min-h-6 max-w-full items-center gap-1.5 rounded-md border border-accent/30 bg-accent-soft px-2 py-1 text-[11px] font-medium text-accent-text transition hover:brightness-110"
                 onClick={(e) => {
                   e.stopPropagation();
                   onCopyMathResult?.();
@@ -327,7 +328,7 @@ export function ClipboardItemRow({
           <button
             type="button"
             title={href}
-            className="flex min-w-0 max-w-full items-center gap-1.5 rounded-sm text-left text-xs font-medium text-accent hover:underline"
+            className="flex min-w-0 max-w-full items-center gap-1.5 rounded-sm text-left text-xs font-medium text-accent-text hover:underline"
             onClick={(e) => {
               e.stopPropagation();
               onOpenLink(href);
@@ -389,7 +390,7 @@ export function ClipboardItemRow({
             item.isPinned && {
               key: "pinned",
               node: (
-                <span className="inline-flex items-center gap-0.5 text-accent">
+                <span className="inline-flex items-center gap-0.5 text-accent-text">
                   <Pin size={10} /> Pinned
                 </span>
               ),

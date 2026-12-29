@@ -22,7 +22,7 @@ export function ViewSwitch({ value, onChange }: { value: LibraryView; onChange: 
           onClick={() => onChange(id)}
           className={clsx(
             "flex h-full w-8 items-center justify-center rounded-md transition-colors",
-            value === id ? "bg-accent-soft text-accent" : "text-fg-muted hover:bg-hover hover:text-fg"
+            value === id ? "bg-accent-soft text-accent-text" : "text-fg-muted hover:bg-hover hover:text-fg"
           )}
         >
           <Icon size={15} />

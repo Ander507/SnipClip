@@ -50,10 +50,10 @@ FAKE = r"""
     app_status: () => ({ replay: { enabled: true, running: true, bufferedSecs: 60, targetSecs: 60, error: null, encoder: "NVENC" },
       recording: { state: "idle", elapsedMs: 0, format: null }, clipboard: { paused: false } }),
     window_ready: () => options.missed ?? null,
-    vault_status: () => ({ locked: false, enabled: false }),
+    vault_status: () => ({ locked: !!options.locked, enabled: !!options.locked }),
     paste_target_info: () => ({ name: "Notepad", title: "Untitled" }),
     paste_item: () => ({ pasted: true, fallbackCopy: false }),
-    transform_options: () => [],
+    transform_options: () => options.transforms ?? [],
     get_clipboard_paused: () => false,
     ffmpeg_status: () => ({ own: false, canInstall: true, version: "9.1", bytes: 119467219, received: null, path: null, ...window.fake.ffmpeg }),
     install_ffmpeg: async () => {
@@ -114,10 +114,10 @@ with sync_playwright() as p:
     except Exception:
         browser = p.chromium.launch(channel="msedge")
 
-    def open_page(query="", settings=None, mixed=False, missed=None, **options):
+    def open_page(query="", settings=None, mixed=False, missed=None, locked=False, transforms=[], **options):
         page = browser.new_page(viewport={"width": 1000, "height": 700}, **options)
         page.on("pageerror", lambda e: print("      page error:", str(e)[:200]))
-        page.add_init_script(f"window.fakeOptions = {json.dumps({'settings': settings or {}, 'mixed': mixed, 'missed': missed})}")
+        page.add_init_script(f"window.fakeOptions = {json.dumps({'settings': settings or {}, 'mixed': mixed, 'missed': missed, 'locked': locked, 'transforms': transforms})}")
         page.add_init_script(FAKE)
         page.goto(URL + query)
         page.wait_for_timeout(700)
@@ -420,6 +420,150 @@ with sync_playwright() as p:
     page = open_page(missed={"event": "open-screenshot-editor", "payload": {"vaultId": 2, "width": 640, "height": 360}}, mixed=True)
     page.wait_for_timeout(600)
     check("library: stays loaded while a screenshot is edited", page.evaluate(may_unload) is False)
+    page.close()
+
+    # Keyboard: every control can be reached and used without a mouse
+    focused = """() => { const e = document.activeElement; return e === document.body ? 'BODY' : e.getAttribute('aria-label') || e.innerText || e.tagName; }"""
+
+    def tab_through(page, presses, key="Tab"):
+        seen = []
+        for _ in range(presses):
+            page.keyboard.press(key)
+            seen.append(page.evaluate(focused))
+        return seen
+
+    page = open_page("?view=palette")
+    seen = tab_through(page, 8)
+    check("keyboard, popup: Tab reaches the buttons", {"Clear all", "Emoji", "Close"} <= set(seen), seen)
+    check("keyboard, popup: clips are not Tab stops", not any("clip" in s.lower() and s != "Clipboard" for s in seen), seen)
+    page.evaluate("document.querySelector('[aria-label=Emoji]').focus()")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(200)
+    check("keyboard, popup: Enter presses the focused button and pastes nothing",
+          page.locator("[aria-label=Emoji][aria-pressed=true]").count() == 1 and page.evaluate("fake.count('paste_item')") == 0)
+    page.close()
+
+    page = open_page("?view=palette")
+    ring = page.evaluate("""() => { const b = document.querySelector('[aria-label=Close]'); b.focus({ focusVisible: true });
+      return getComputedStyle(b).outlineStyle; }""")
+    check("keyboard, popup: the focused button is visible", ring == "solid", ring)
+    active = """() => { const box = document.querySelector('input[role=combobox]'); if (!box) return null;
+      const row = document.getElementById(box.getAttribute('aria-activedescendant'));
+      return row && row.getAttribute('role') + ' ' + row.getAttribute('aria-selected') + ' ' + row.innerText.split('\\n')[0]; }"""
+    page.locator("input").first.focus()
+    page.keyboard.press("ArrowDown")
+    check("keyboard, popup: screen readers hear the selected clip", page.evaluate(active) == "option true clip 2", page.evaluate(active))
+    page.locator("[data-index='3']").hover()
+    page.locator("[data-index='3'] button").click()
+    page.wait_for_timeout(200)
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(300)
+    check("popup: Enter still pastes after a button was clicked with the mouse", page.evaluate("fake.count('paste_item')") == 1)
+    page.close()
+
+    page = open_page("?view=palette", transforms=[{"kind": "uppercase", "label": "UPPERCASE", "suggested": False}])
+    page.wait_for_timeout(300)
+    chosen_style = "document.body.innerText.includes('as UPPERCASE')"
+    page.keyboard.press("Tab")
+    on = page.evaluate(chosen_style)
+    page.keyboard.press("Tab")
+    check("keyboard, popup: Tab in the search box still changes the paste style", on and not page.evaluate(chosen_style))
+    back = tab_through(page, 1, "Shift+Tab")
+    check("keyboard, popup: Shift+Tab leaves the search box", back == ["Close"], back)
+    page.close()
+
+    page = open_page("?view=palette")
+    page.locator("[aria-label=Emoji]").click()
+    page.wait_for_timeout(500)
+    page.locator("[aria-label='Skin tone']").focus()
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(200)
+    check("keyboard, emoji: Enter on a button does not insert an emoji",
+          page.locator("[aria-label='Skin tone'][aria-expanded=true]").count() == 1 and page.evaluate("fake.count('paste_text')") == 0,
+          page.evaluate("fake.calls.map(c => c.cmd).slice(-3)"))
+    check("keyboard, emoji: the emoji are not 1,900 Tab stops",
+          page.evaluate("[...document.querySelectorAll('[data-pick-index]')].filter(b => b.tabIndex >= 0).length") == 0)
+    page.close()
+
+    page = open_page(missed={"event": "open-settings", "payload": {"section": "replay"}})
+    page.wait_for_timeout(600)
+    trigger = page.locator("[aria-haspopup=listbox]").first
+    before = trigger.inner_text()
+    trigger.focus()
+    page.keyboard.press("ArrowDown")
+    options = page.locator("[role=listbox] [role=option]")
+    count = options.count()
+    said = """() => { const e = document.activeElement; const o = document.getElementById(e.getAttribute('aria-activedescendant')); return o && o.innerText; }"""
+    first = page.evaluate(said)
+    page.keyboard.press("End")
+    last = page.evaluate(said)
+    check("keyboard, menus: arrows open the menu and move in it", count > 1 and first == before and last not in (None, before), [before, first, last])
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(100)
+    check("keyboard, menus: Enter chooses and closes", trigger.inner_text() == last and options.count() == 0, trigger.inner_text())
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(100)
+    check("keyboard, menus: Escape closes only the menu", options.count() == 0 and trigger.count() == 1 and trigger.is_visible())
+    page.keyboard.press("ArrowDown")
+    page.keyboard.type(before[0])
+    check("keyboard, menus: typing goes to a choice", (page.evaluate(said) or " ")[0].lower() == before[0].lower(), page.evaluate(said))
+    page.close()
+
+    inside = """() => { const d = [...document.querySelectorAll('[aria-modal=true]')].at(-1); return !!d && d.contains(document.activeElement); }"""
+    for name, options in [("ffmpeg question", {"missed": {"event": "ffmpeg-needed", "payload": None}}), ("lock screen", {"locked": True})]:
+        page = open_page(**options)
+        start = page.evaluate(inside)
+        stays = []
+        for _ in range(6):
+            page.keyboard.press("Tab")
+            stays.append(page.evaluate(inside))
+        page.keyboard.press("Shift+Tab")
+        stays.append(page.evaluate(inside))
+        check(f"keyboard, {name}: Tab stays inside", start and all(stays), [start, *stays])
+        if name == "lock screen":
+            page.evaluate("document.activeElement.blur()")
+            page.keyboard.press("Delete")
+            page.keyboard.press("Enter")
+            page.wait_for_timeout(200)
+            touched = page.evaluate("fake.calls.map(c => c.cmd).filter(c => /delete_item|paste_item|copy_item/.test(c))")
+            check("keyboard, lock screen: shortcuts do nothing", touched == [], touched)
+        page.close()
+
+    page = open_page(settings={"themeMode": "light", "accentColor": "blue"})
+    used = page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--sc-accent-text')").strip()
+    check("light theme: accent text is darker than the accent", used not in ("", "#60a5fa"), used)
+    page.close()
+
+    page = open_page(mixed=True)
+    page.locator("[data-id='2']").first.dblclick()
+    page.wait_for_timeout(500)
+    stays = []
+    for _ in range(25):
+        page.keyboard.press("Tab")
+        stays.append(page.evaluate(inside))
+    check("keyboard, viewer: Tab stays inside", all(stays), stays.count(True))
+    page.close()
+
+    for view in ["Split", "Wall"]:
+        page = open_page(mixed=True)
+        if view != "Split":
+            page.get_by_role("button", name=view).first.click()
+            page.wait_for_timeout(300)
+        lists = page.locator("[role=listbox][tabindex='0']")
+        if lists.count():
+            lists.first.focus()
+        page.keyboard.press("ArrowDown")
+        page.wait_for_timeout(200)
+        spoken = page.evaluate("""() => { const o = document.getElementById(document.activeElement.getAttribute('aria-activedescendant'));
+          return o && o.getAttribute('role') === 'option' && o.getAttribute('aria-selected') === 'true' ? (o.getAttribute('aria-label') || o.innerText) : null; }""")
+        check(f"keyboard, {view}: screen readers hear the selected clip", bool(spoken), spoken)
+        page.close()
+    page = open_page(mixed=True)
+    page.get_by_role("button", name="Wall").first.click()
+    page.wait_for_timeout(300)
+    names = page.evaluate("[...document.querySelectorAll('[role=option]')].map(o => o.getAttribute('aria-label') || o.innerText)")
+    check("keyboard, Wall: a text is announced with its words", any("clip 1" in n for n in names), names[:3])
     page.close()
     browser.close()
 

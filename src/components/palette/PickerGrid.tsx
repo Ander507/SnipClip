@@ -83,7 +83,7 @@ export function SectionLabel({ children, className }: { children: ReactNode; cla
   return (
     <p
       className={clsx(
-        "px-1 text-[10px] font-medium uppercase tracking-wider text-fg-faint",
+        "px-1 text-[11px] font-medium uppercase tracking-wider text-fg-faint",
         className
       )}
     >
@@ -139,6 +139,7 @@ export function PickerGrid({
                 <button
                   key={`${section.id}:${cell.key}`}
                   type="button"
+                  tabIndex={-1}
                   data-pick-index={i}
                   title={cell.title}
                   aria-label={cell.title}

@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { useModal } from "./lib/useModal";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import { emit, emitTo, listen } from "@tauri-apps/api/event";
 import { TitleBar } from "./components/TitleBar";
@@ -94,7 +95,7 @@ import {
 function Hint({ k, children }: { k: string; children: ReactNode }) {
   return (
     <span className="flex min-w-0 items-center gap-1">
-      <kbd className="shrink-0 rounded border border-line bg-muted px-1 font-mono text-[10px] text-fg-muted">
+      <kbd className="shrink-0 rounded border border-line bg-muted px-1 font-mono text-[11px] text-fg-muted">
         {k}
       </kbd>
       <span className="min-w-0 max-w-[15rem] truncate">{children}</span>
@@ -168,6 +169,8 @@ function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [clipboardPaused, setClipboardPaused] = useState(false);
   const [vaultLocked, setVaultLocked] = useState(false);
+  const lockRef = useRef<HTMLFormElement>(null);
+  useModal(lockRef, vaultLocked);
   const [vaultPassword, setVaultPassword] = useState("");
   const [vaultUnlocking, setVaultUnlocking] = useState(false);
   const [vaultError, setVaultError] = useState<string | null>(null);
@@ -1178,7 +1181,7 @@ You can restore it from the Recycle Bin.`,
     }
 
     function onKey(e: KeyboardEvent) {
-      if (capture || view === "settings" || viewerId != null) return;
+      if (capture || view === "settings" || viewerId != null || vaultLocked || askForFfmpeg) return;
       const tag = (e.target as HTMLElement)?.tagName;
       const inInput = tag === "INPUT" || tag === "TEXTAREA";
       // A focused button/link/select owns Enter, Space, Delete, P and digits (Tab + Enter must
@@ -1326,6 +1329,8 @@ You can restore it from the Recycle Bin.`,
     capture,
     view,
     viewerId,
+    vaultLocked,
+    askForFfmpeg,
     counts,
     gridView,
     settings.sidebarTabs,
@@ -1539,7 +1544,7 @@ You can restore it from the Recycle Bin.`,
                     <button
                       type="button"
                       onClick={() => void handleToggleCompact()}
-                      className="rounded-md border border-accent/40 bg-accent-soft px-2 py-1 text-[11px] text-accent"
+                      className="rounded-md border border-accent/40 bg-accent-soft px-2 py-1 text-[11px] text-accent-text"
                     >
                       Full studio
                     </button>
@@ -1614,7 +1619,7 @@ You can restore it from the Recycle Bin.`,
           {status.tone === "error" ? (
             <AlertCircle size={14} className="shrink-0 text-danger" />
           ) : status.tone === "success" ? (
-            <CheckCircle2 size={14} className="shrink-0 text-accent" />
+            <CheckCircle2 size={14} className="shrink-0 text-accent-text" />
           ) : (
             <Info size={14} className="shrink-0 text-fg-muted" />
           )}
@@ -1623,7 +1628,7 @@ You can restore it from the Recycle Bin.`,
             <button
               type="button"
               onClick={status.action.onClick}
-              className="ml-1 shrink-0 rounded-md px-2 py-1 text-[12px] font-semibold text-accent transition hover:bg-hover"
+              className="ml-1 shrink-0 rounded-md px-2 py-1 text-[12px] font-semibold text-accent-text transition hover:bg-hover"
             >
               {status.action.label}
             </button>
@@ -1673,13 +1678,17 @@ You can restore it from the Recycle Bin.`,
       {vaultLocked && (
         <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/80 p-6 select-none">
           <form
+            ref={lockRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="library-locked-title"
             onSubmit={(e) => {
               e.preventDefault();
               void handleUnlockVault();
             }}
             className="w-full max-w-sm rounded-xl border border-line-strong bg-raised p-5 shadow-2xl"
           >
-            <h2 className="text-[14px] font-semibold text-fg">Library locked</h2>
+            <h2 id="library-locked-title" className="text-[14px] font-semibold text-fg">Library locked</h2>
             <p className="mt-1 text-[12px] text-fg-muted">
               Enter your vault password. Until then, nothing you copy is saved.
             </p>
@@ -1694,7 +1703,7 @@ You can restore it from the Recycle Bin.`,
               className="mt-3 w-full rounded-md border border-line bg-inset px-3 py-2 text-[13px] text-fg outline-none placeholder:text-fg-faint focus:border-accent"
             />
             {vaultError && (
-              <p className="mt-2 text-[12px] text-danger">{vaultError}</p>
+              <p role="alert" className="mt-2 text-[12px] text-danger">{vaultError}</p>
             )}
             <div className="mt-4 flex justify-end gap-2">
               <button
