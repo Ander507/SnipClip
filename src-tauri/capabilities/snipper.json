@@ -1,0 +1,23 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "snipper",
+  "description": "The area picker, one per screen. Checked by scripts/permissions_check.mjs",
+  "windows": [
+    "snipper",
+    "snipper-*"
+  ],
+  "permissions": [
+    "allow-capture-region-ocr",
+    "allow-capture-screen-region",
+    "allow-close-snipper",
+    "allow-finalize-screenshot",
+    "allow-get-settings",
+    "allow-show-recorder-bar",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-outer-position",
+    "core:window:allow-scale-factor",
+    "core:window:allow-set-focus",
+    "core:window:allow-set-ignore-cursor-events"
+  ]
+}

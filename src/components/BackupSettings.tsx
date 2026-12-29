@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-dialog";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { Download, RotateCcw } from "lucide-react";
 import {
@@ -53,12 +53,9 @@ export function BackupSettings() {
 
   const handleBackup = () =>
     run("backup", async () => {
-      const path = await save({
-        defaultPath: `snipclip-backup-${new Date().toISOString().slice(0, 10)}.db`,
-        filters: [{ name: "SnipClip backup", extensions: ["db"] }],
-      });
-      if (!path) return;
-      const summary = await exportVault(path);
+      const saved = await exportVault();
+      if (!saved) return;
+      const { path, summary } = saved;
       setDone(
         `Backed up ${clips(summary.items)} to ${path}.` +
           (summary.encrypted ? " You need your vault password to restore it." : "")

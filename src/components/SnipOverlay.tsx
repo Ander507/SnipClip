@@ -22,7 +22,6 @@ import {
 } from "lucide-react";
 import type { AnnotateTool, CaptureResult } from "../lib/types";
 import { IS_WINDOWS, copyImage, copyText, runOcr, saveSnip, saveSnipToVault, updateVaultImage } from "../lib/api";
-import { save } from "@tauri-apps/plugin-dialog";
 
 interface Props {
   capture: CaptureResult;
@@ -739,12 +738,7 @@ export function SnipOverlay({ capture, onClose, onSaved }: Props) {
     try {
       const out = await exportAnnotated();
       if (!out) return;
-      const path = await save({
-        defaultPath: `snip-${Date.now()}.png`,
-        filters: [{ name: "PNG", extensions: ["png"] }],
-      });
-      if (path) {
-        await saveSnip(out.dataUrl, path);
+      if (await saveSnip(out.dataUrl, `snip-${Date.now()}.png`)) {
         finish("Saved", await persistAnnotated(out.dataUrl, out.w, out.h));
       }
     } catch (err) {

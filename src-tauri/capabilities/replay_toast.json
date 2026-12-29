@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "replay-toast",
+  "description": "The note that a clip is being saved. Checked by scripts/permissions_check.mjs",
+  "windows": [
+    "replay_toast"
+  ],
+  "permissions": [
+    "allow-get-settings",
+    "allow-window-ready",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

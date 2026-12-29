@@ -10,7 +10,6 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { open } from "@tauri-apps/plugin-dialog";
 import type { AppSettings } from "../lib/types";
 import {
   THEME_CSS_VARS,
@@ -29,7 +28,7 @@ import {
   exportThemePack,
   importThemePack,
   listThemePacks,
-  readImageAsDataUrl,
+  pickBackgroundImage,
   importThemeFile,
   saveThemePack,
   exportThemeFile,
@@ -228,13 +227,8 @@ export function ThemeEditor({ draft, setDraft }: Props) {
 
   async function handlePickBackground() {
     try {
-      const path = await open({
-        multiple: false,
-        filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp"] }],
-      });
-      if (!path || typeof path !== "string") return;
-      const dataUrl = await readImageAsDataUrl(path);
-      patchDraft({ themeBackgroundImage: dataUrl });
+      const image = await pickBackgroundImage();
+      if (image) patchDraft({ themeBackgroundImage: image });
     } catch (err) {
       setMessage(String(err));
     }

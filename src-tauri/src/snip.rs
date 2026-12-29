@@ -122,32 +122,6 @@ pub fn absolutize_region(
     }
 }
 
-pub fn capture_primary_monitor() -> Result<CaptureResult, String> {
-    let monitors = Monitor::all().map_err(|e| e.to_string())?;
-    let monitor = {
-        let primary_idx = monitors.iter().position(|m| m.is_primary());
-        let mut it = monitors.into_iter();
-        match primary_idx {
-            Some(i) => it.nth(i),
-            None => it.next(),
-        }
-        .ok_or_else(|| "no monitors found".to_string())?
-    };
-
-    let name = monitor.name().to_string();
-    let img = monitor.capture_image().map_err(|e| e.to_string())?;
-    let width = img.width();
-    let height = img.height();
-    let data_url = encode_rgba(&img)?;
-
-    Ok(CaptureResult {
-        data_url,
-        width,
-        height,
-        monitor_name: name,
-    })
-}
-
 /// Largest accepted width/height for a requested region (physical pixels).
 const MAX_REGION_DIM: u32 = 32_768;
 
@@ -318,7 +292,7 @@ fn monitor_name_for_selection(
     "multi".into()
 }
 
-pub fn save_png_data_url(data_url: &str, path: &str) -> Result<(), String> {
+pub fn save_png_data_url(data_url: &str, path: &std::path::Path) -> Result<(), String> {
     let b64 = data_url
         .strip_prefix("data:image/png;base64,")
         .or_else(|| data_url.strip_prefix("data:image/jpeg;base64,"))

@@ -294,10 +294,9 @@ fn load_background_as_data_url(app: &AppHandle, filename: &str) -> Result<String
 }
 
 /// Read a user-picked image path into a data URL (for theme background picker).
-pub fn read_image_path_as_data_url(path: &str) -> Result<String, String> {
+fn read_image_as_data_url(path: &Path) -> Result<String, String> {
     use base64::{engine::general_purpose::STANDARD as B64, Engine};
 
-    let path = std::path::Path::new(path);
     // check the size before reading so a huge file is never pulled into memory
     if fs::metadata(path).map_err(|e| e.to_string())?.len() > 8_000_000 {
         return Err("Background image is too large (max 8 MB)".into());
@@ -328,7 +327,7 @@ const MAX_THEME_FILE_BYTES: u64 = 5 * 1024 * 1024;
 /// (Async so the blocking dialog runs off the main thread.)
 #[tauri::command]
 pub async fn export_theme_file(
-    app: AppHandle,
+    window: tauri::WebviewWindow,
     contents: String,
     default_name: String,
 ) -> Result<bool, String> {
@@ -347,9 +346,10 @@ pub async fn export_theme_file(
     } else {
         stem
     };
-    let Some(picked) = app
+    let Some(picked) = window
         .dialog()
         .file()
+        .set_parent(&window)
         .add_filter("Theme", &["json"])
         .set_file_name(format!("{stem}.json"))
         .blocking_save_file()
@@ -366,15 +366,33 @@ pub async fn export_theme_file(
     Ok(true)
 }
 
+/// A background image picked in a native open dialog, or `None` when it was cancelled.
+#[tauri::command]
+pub async fn pick_background_image(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let Some(picked) = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+        .blocking_pick_file()
+    else {
+        return Ok(None);
+    };
+    read_image_as_data_url(&picked.into_path().map_err(|e| e.to_string())?).map(Some)
+}
+
 /// Read a theme JSON picked in a native open dialog (max 5 MB, `.json` only).
 /// Returns `None` when the dialog was cancelled.
 #[tauri::command]
-pub async fn import_theme_file(app: AppHandle) -> Result<Option<String>, String> {
+pub async fn import_theme_file(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
 
-    let Some(picked) = app
+    let Some(picked) = window
         .dialog()
         .file()
+        .set_parent(&window)
         .add_filter("Theme", &["json"])
         .blocking_pick_file()
     else {

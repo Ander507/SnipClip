@@ -48,11 +48,6 @@ fn ignore_list() -> &'static Mutex<Vec<String>> {
     IGNORE_LIST.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-pub fn set_paused(paused: bool) -> bool {
-    PAUSED.store(paused, Ordering::SeqCst);
-    paused
-}
-
 pub fn toggle_paused() -> bool {
     let next = !PAUSED.load(Ordering::SeqCst);
     PAUSED.store(next, Ordering::SeqCst);

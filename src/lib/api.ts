@@ -43,10 +43,6 @@ export interface PaletteShowPayload {
   cursorY?: number | null;
 }
 
-export function paletteCopyItem(id: number): Promise<void> {
-  return invoke("palette_copy_item", { id });
-}
-
 export type PasteMode = "paste" | "typeOut" | "copyOnly";
 
 /** Key tapped between clips when pasting a batch into form fields. */
@@ -138,10 +134,6 @@ export function hideCommandPalette(): Promise<void> {
   return invoke("hide_command_palette");
 }
 
-export function showCommandPalette(): Promise<void> {
-  return invoke("show_command_palette");
-}
-
 export function togglePin(id: number): Promise<boolean> {
   return invoke("toggle_pin", { id });
 }
@@ -218,10 +210,6 @@ export function getItem(id: number): Promise<ClipboardItem | null> {
   return invoke("get_item", { id });
 }
 
-export function captureScreen(): Promise<CaptureResult> {
-  return invoke("capture_screen");
-}
-
 export function captureScreenRegion(
   x: number,
   y: number,
@@ -240,8 +228,9 @@ export function captureRegionOcr(
   return invoke("capture_region_ocr", { x, y, width, height });
 }
 
-export function saveSnip(dataUrl: string, path: string): Promise<void> {
-  return invoke("save_snip", { dataUrl, path });
+/** Asks where to save it. False if cancelled. */
+export function saveSnip(dataUrl: string, defaultName: string): Promise<boolean> {
+  return invoke("save_snip", { dataUrl, defaultName });
 }
 
 export function copyImage(dataUrl: string): Promise<void> {
@@ -292,8 +281,9 @@ export function importThemePack(json: string): Promise<import("./theme").ThemePa
   return invoke("import_theme_pack", { json });
 }
 
-export function readImageAsDataUrl(path: string): Promise<string> {
-  return invoke("read_image_as_data_url", { path });
+/** Asks for an image. Null if cancelled. */
+export function pickBackgroundImage(): Promise<string | null> {
+  return invoke("pick_background_image");
 }
 
 /** Opens a native save dialog; resolves false if cancelled. The path never passes through the webview. */
@@ -304,10 +294,6 @@ export function exportThemeFile(contents: string, defaultName: string): Promise<
 /** Opens a native open dialog (.json, max 5 MB); resolves null if cancelled. */
 export function importThemeFile(): Promise<string | null> {
   return invoke("import_theme_file");
-}
-
-export function hideMainWindow(): Promise<void> {
-  return invoke("hide_main_window");
 }
 
 export function showMainWindow(): Promise<void> {
@@ -324,10 +310,6 @@ export function beginRecord(): Promise<void> {
 
 export function delayedSnip(delayMs: number): Promise<void> {
   return invoke("delayed_snip", { delayMs });
-}
-
-export function hideSnipper(): Promise<void> {
-  return invoke("hide_snipper");
 }
 
 export function closeSnipper(restoreMain = false): Promise<void> {
@@ -376,8 +358,8 @@ export type BackupSummary = {
   needsPassword: boolean;
 };
 
-export async function exportVault(path: string): Promise<BackupSummary> {
-  return invoke("export_vault", { path });
+export async function exportVault(): Promise<{ path: string; summary: BackupSummary } | null> {
+  return invoke("export_vault");
 }
 
 /** Checks a backup and reports what is in it. Nothing changes until `confirmVaultImport`. */
@@ -431,10 +413,6 @@ export async function unlockVault(password: string): Promise<void> {
 
 export function copyTextFromImage(id: number): Promise<string> {
   return invoke("copy_text_from_image", { id });
-}
-
-export function extractTextFromImage(imagePath: string): Promise<string> {
-  return invoke("extract_text_from_image", { imagePath });
 }
 
 export function isOcrAvailable(): Promise<boolean> {

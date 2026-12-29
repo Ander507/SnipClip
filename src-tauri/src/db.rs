@@ -1852,6 +1852,17 @@ impl Database {
     }
 
     /// Full item including the complete `content` (list/search return a capped version).
+    /// Whether a recording in the library is this file.
+    pub fn has_recording(&self, path: &str) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM items WHERE content_type IN ('video', 'gif') AND content = ?1)",
+            [path],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())
+    }
+
     pub fn get(&self, id: i64) -> Result<Option<ClipboardItem>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(

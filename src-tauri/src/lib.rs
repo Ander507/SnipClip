@@ -82,16 +82,12 @@ pub fn run() {
             commands::run_action(app, commands::Action::from_args(&args));
         }))
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
             commands::list_items,
             commands::search_clipboard,
             commands::item_thumbnail,
-            commands::palette_copy_item,
             commands::paste_item,
             commands::paste_target_info,
             commands::paste_items,
@@ -102,7 +98,6 @@ pub fn run() {
             commands::transform_options,
             commands::transform_preview,
             commands::hide_command_palette,
-            commands::show_command_palette,
             commands::get_item,
             commands::toggle_pin,
             commands::delete_item,
@@ -111,25 +106,19 @@ pub fn run() {
             commands::copy_item,
             commands::open_url,
             commands::update_clipboard_item,
-            commands::capture_screen,
             commands::capture_screen_region,
             commands::capture_region_ocr,
             commands::save_snip,
             commands::copy_image,
             commands::save_snip_to_vault,
             commands::update_vault_image,
-            commands::toggle_main_window,
             commands::show_main_window,
-            commands::hide_main_window,
             commands::begin_snip,
             commands::delayed_snip,
-            commands::hide_snipper,
             commands::close_snipper,
             commands::get_settings,
             commands::update_settings,
-            commands::update_hotkeys,
             commands::get_clipboard_paused,
-            commands::set_clipboard_paused,
             commands::toggle_clipboard_paused,
             commands::get_running_apps,
             commands::category_counts,
@@ -142,7 +131,6 @@ pub fn run() {
             commands::unlock_vault,
             commands::vault_status,
             commands::copy_text_from_image,
-            commands::extract_text_from_image,
             commands::run_ocr,
             commands::copy_text,
             commands::is_ocr_available,
@@ -176,9 +164,9 @@ pub fn run() {
             commands::delete_theme_pack,
             commands::export_theme_pack,
             commands::import_theme_pack,
-            commands::read_image_as_data_url,
             themes::export_theme_file,
             themes::import_theme_file,
+            themes::pick_background_image,
         ])
         .setup(|app| {
             #[cfg(desktop)]

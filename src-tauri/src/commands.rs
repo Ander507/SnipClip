@@ -127,25 +127,9 @@ fn encode_thumbnail(data_url: &str, max_size: u32) -> Result<String, String> {
     }
 }
 
-#[tauri::command(async)]
-pub fn show_command_palette(app: AppHandle) -> Result<(), String> {
-    crate::command_palette::show_command_palette(&app)
-}
-
 #[tauri::command]
 pub fn hide_command_palette(app: AppHandle) -> Result<(), String> {
     crate::command_palette::hide_command_palette(&app)
-}
-
-#[tauri::command(async)]
-pub fn palette_copy_item(
-    app: AppHandle,
-    db: State<'_, Arc<Database>>,
-    id: i64,
-) -> Result<(), String> {
-    // legacy: same as paste — hide + Ctrl+V into previous app
-    let _ = paste_item(app, db, id, Some(crate::paste::PasteMode::Paste), None)?;
-    Ok(())
 }
 
 #[tauri::command(async)]
@@ -463,6 +447,26 @@ fn clipboard_text_for_item(item: &ClipboardItem) -> &str {
 }
 
 /// Full item by id (never the capped list payload) - what copy / paste / transforms use.
+/// The recording at `path`. The editor names files by their path, and must not be able to read,
+/// copy or delete any other file: it has to be in our folder or in the library.
+fn own_recording(db: &Database, recordings: &Path, path: &str) -> Result<PathBuf, String> {
+    let file = Path::new(path);
+    if !file.is_file() {
+        return Err("The file is no longer there. It may have been moved or deleted.".into());
+    }
+    // Resolves `..` and links
+    let real = |p: &Path| p.canonicalize().map_err(|e| e.to_string());
+    let ours = real(recordings).is_ok_and(|dir| real(file).is_ok_and(|f| f.starts_with(dir)));
+    if ours || db.has_recording(path)? {
+        return Ok(file.to_path_buf());
+    }
+    Err("This is not a recording made by SnipClip".into())
+}
+
+fn check_own_recording(db: &Database, path: &str) -> Result<PathBuf, String> {
+    own_recording(db, &crate::recording::recordings_dir()?, path)
+}
+
 fn load_full_item(db: &Database, id: i64) -> Result<ClipboardItem, String> {
     db.get(id)?.ok_or_else(|| "item not found".to_string())
 }
@@ -506,11 +510,6 @@ pub fn update_clipboard_item(
 ) -> Result<ClipboardItem, String> {
     // Lists stay light: the frontend refreshes the row, it never needs the full text back.
     db.update_text_content(id, &content).map(|item| item.for_event())
-}
-
-#[tauri::command(async)]
-pub fn capture_screen() -> Result<CaptureResult, String> {
-    snip::capture_primary_monitor()
 }
 
 /// Hide overlay windows and wait for DWM to drop them from the desktop buffer.
@@ -600,9 +599,26 @@ pub async fn capture_region_ocr(
     })
 }
 
-#[tauri::command(async)]
-pub fn save_snip(data_url: String, path: String) -> Result<(), String> {
-    snip::save_png_data_url(&data_url, &path)
+/// Asks where to save the picture. False if cancelled. As with every file chooser here, the
+/// path never comes from the page, so a page can't write to a place of its own choice.
+#[tauri::command]
+pub async fn save_snip(
+    window: tauri::WebviewWindow,
+    data_url: String,
+    default_name: String,
+) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+    blocking(move || {
+        let chooser = window.dialog().file().set_parent(&window);
+        let Some(picked) =
+            chooser.add_filter("PNG", &["png"]).set_file_name(default_name).blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let path = picked.into_path().map_err(|e| e.to_string())?;
+        snip::save_png_data_url(&data_url, &path).map(|()| true)
+    })
+    .await
 }
 
 #[tauri::command(async)]
@@ -700,7 +716,6 @@ fn build_thumb_preview(data_url: &str) -> Result<String, String> {
     ))
 }
 
-#[tauri::command]
 pub fn toggle_main_window(app: AppHandle) -> Result<(), String> {
     if library_window::is_on_screen(&app) {
         library_window::hide(&app);
@@ -718,7 +733,6 @@ pub fn show_main_window(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
 pub fn hide_main_window(app: AppHandle) -> Result<(), String> {
     library_window::hide(&app);
     Ok(())
@@ -1008,13 +1022,6 @@ fn show_snipper_overlay(app: &AppHandle, mode: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Hide snipper during capture (keeps it off-screen afterward).
-#[tauri::command]
-pub fn hide_snipper(app: AppHandle) -> Result<(), String> {
-    screenshot_popup::park_all_snipper_windows(&app);
-    Ok(())
-}
-
 /// Hide the snipper overlay and optionally restore the main vault.
 #[tauri::command]
 pub fn close_snipper(app: AppHandle, restore_main: Option<bool>) -> Result<(), String> {
@@ -1133,27 +1140,9 @@ pub fn update_settings(
     Ok(saved)
 }
 
-/// Spec alias — same as `update_settings`.
-#[tauri::command(async)]
-pub fn update_hotkeys(
-    app: AppHandle,
-    db: State<'_, Arc<Database>>,
-    hotkeys_state: State<'_, Arc<HotkeyState>>,
-    settings: AppSettings,
-) -> Result<AppSettings, String> {
-    update_settings(app, db, hotkeys_state, settings)
-}
-
 #[tauri::command]
 pub fn get_clipboard_paused() -> bool {
     clipboard::is_paused()
-}
-
-#[tauri::command]
-pub fn set_clipboard_paused(app: AppHandle, paused: bool) -> bool {
-    let state = clipboard::set_paused(paused);
-    let _ = app.emit("clipboard-paused", state);
-    state
 }
 
 #[tauri::command]
@@ -1187,16 +1176,36 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| e.to_string())?
 }
 
+#[derive(serde::Serialize)]
+pub struct ExportedBackup {
+    path: String,
+    summary: BackupSummary,
+}
+
 /// Back up the library to one user-chosen file, encrypted if a vault password is set.
+/// None if cancelled.
 #[tauri::command]
 pub async fn export_vault(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     db: State<'_, Arc<Database>>,
-    path: String,
-) -> Result<BackupSummary, String> {
+) -> Result<Option<ExportedBackup>, String> {
+    use tauri_plugin_dialog::DialogExt;
     let app_data = app_data_dir(&app)?;
     let db = db.inner().clone();
-    blocking(move || backup::export_library(&app_data, &db, Path::new(&path))).await
+    blocking(move || {
+        let name = format!("snipclip-backup-{}.db", chrono::Local::now().format("%Y-%m-%d"));
+        let chooser = window.dialog().file().set_parent(&window);
+        let Some(picked) =
+            chooser.add_filter("SnipClip backup", &["db"]).set_file_name(name).blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let path = picked.into_path().map_err(|e| e.to_string())?;
+        let summary = backup::export_library(&app_data, &db, &path)?;
+        Ok(Some(ExportedBackup { path: path.display().to_string(), summary }))
+    })
+    .await
 }
 
 /// Check a backup and report what is in it. Nothing changes until `confirm_vault_import`.
@@ -1251,16 +1260,6 @@ pub async fn copy_text_from_image(
     }
     clipboard::write_text_to_clipboard(&text)?;
     Ok(text)
-}
-
-/// Native Windows.Media.Ocr from an on-disk image path.
-#[tauri::command]
-pub async fn extract_text_from_image(image_path: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::ocr::extract_text_from_image_path(&image_path)
-    })
-    .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1561,24 +1560,23 @@ pub struct FinalizeRecordingResult {
 
 /// What the editor plays: the file itself, or a video copy when it is a GIF.
 #[tauri::command]
-pub async fn video_editor_source(path: String) -> Result<String, String> {
+pub async fn video_editor_source(db: State<'_, Arc<Database>>, path: String) -> Result<String, String> {
+    let db = db.inner().clone();
     blocking(move || {
-        let file = std::path::Path::new(&path);
-        if !file.is_file() {
-            return Err("The file is no longer there. It may have been moved or deleted.".into());
-        }
+        let file = check_own_recording(&db, &path)?;
         if !path.to_ascii_lowercase().ends_with(".gif") {
             return Ok(path);
         }
         let dir = crate::recording::recordings_dir()?;
         let ffmpeg = crate::recording::ffmpeg_binary()?;
-        crate::video_edit::gif_preview(&ffmpeg, file, &dir).map(|p| p.to_string_lossy().into_owned())
+        crate::video_edit::gif_preview(&ffmpeg, &file, &dir).map(|p| p.to_string_lossy().into_owned())
     })
     .await
 }
 
 #[tauri::command]
 pub async fn process_video_clip(
+    db: State<'_, Arc<Database>>,
     input_path: String,
     output_format: String,
     start_sec: f32,
@@ -1586,7 +1584,9 @@ pub async fn process_video_clip(
     crop: Option<crate::video_edit::CropParams>,
     mute_audio: bool,
 ) -> Result<String, String> {
+    let db = db.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        check_own_recording(&db, &input_path)?;
         let _exporting = crate::windows_on_demand::Exporting::start();
         crate::video_edit::process_video_clip(
             &input_path,
@@ -1612,6 +1612,9 @@ pub fn save_processed_recording(
     vault_id: Option<i64>,
     discard_input: Option<String>,
 ) -> Result<FinalizeRecordingResult, String> {
+    check_own_recording(&db, &file_path)?;
+    // Checked now: replacing the entry below makes the library forget the original's path
+    let original = discard_input.filter(|raw| *raw != file_path).map(|raw| check_own_recording(&db, &raw));
     let content_type = if output_format.eq_ignore_ascii_case("gif") {
         "gif"
     } else {
@@ -1636,9 +1639,9 @@ pub fn save_processed_recording(
         clipboard::write_files_to_clipboard(&[std::path::PathBuf::from(&file_path)])
     })?;
 
-    if let Some(raw) = discard_input.filter(|raw| *raw != file_path) {
+    if let Some(original) = original {
         // the untouched original stays recoverable
-        if let Err(e) = move_to_recycle_bin(std::path::Path::new(&raw)) {
+        if let Err(e) = original.and_then(|file| move_to_recycle_bin(&file)) {
             eprintln!("original recording kept: {e}");
         }
     }
@@ -1677,9 +1680,8 @@ pub async fn discard_recording(
 ) -> Result<(), String> {
     let db = db.inner().clone();
     blocking(move || {
-        let file = std::path::Path::new(&file_path);
-        if file.is_file() {
-            move_to_recycle_bin(file)?;
+        if Path::new(&file_path).is_file() {
+            move_to_recycle_bin(&check_own_recording(&db, &file_path)?)?;
         }
         if let Some(id) = vault_id.filter(|id| *id > 0) {
             db.delete(id)?;
@@ -1796,11 +1798,6 @@ pub fn import_theme_pack(app: AppHandle, json: String) -> Result<crate::themes::
     crate::themes::import_theme_pack_json(&app, &json)
 }
 
-#[tauri::command(async)]
-pub fn read_image_as_data_url(path: String) -> Result<String, String> {
-    crate::themes::read_image_path_as_data_url(&path)
-}
-
 // ---------------------------------------------------------------- instant replay
 
 #[tauri::command(async)]
@@ -1910,6 +1907,68 @@ mod tests {
         std::fs::write(&path, b"snipclip recycle bin test").unwrap();
         super::move_to_recycle_bin(&path).unwrap();
         assert!(!path.exists(), "file should have left its folder");
+    }
+}
+
+#[cfg(test)]
+mod own_file_tests {
+    use super::*;
+
+    #[test]
+    fn the_editor_only_touches_recordings_of_snipclip() {
+        let dir = std::env::temp_dir().join(format!("snipclip-own-files-{}", std::process::id()));
+        let recordings = dir.join("recordings");
+        std::fs::create_dir_all(&recordings).unwrap();
+        let file = |name: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, b"x").unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let db = Database::open(dir.join("snipclip.db")).unwrap();
+        let (own, secret, older, note) =
+            (file("recordings/a.mp4"), file("secret.txt"), file("old.mp4"), file("note.txt"));
+        db.insert("video", &older, "video: old.mp4").unwrap();
+        db.insert("text", &note, "a copied path is not a recording").unwrap();
+
+        let allowed = |path: &str| own_recording(&db, &recordings, path).is_ok();
+        assert!(allowed(&own));
+        assert!(allowed(&older), "recorded by an older version, in another folder");
+        assert!(!allowed(&secret));
+        assert!(!allowed(&note));
+        assert!(!allowed(&recordings.join("../secret.txt").to_string_lossy()));
+        assert!(!allowed(&recordings.to_string_lossy()), "not the folder itself");
+        assert!(!allowed(&recordings.join("gone.mp4").to_string_lossy()));
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod permission_tests {
+    /// scripts/permissions_check.mjs compares the files with the code; this asks Tauri itself.
+    #[test]
+    fn a_window_can_only_call_what_it_needs() {
+        let mut context: tauri::Context<tauri::Wry> = tauri::generate_context!(test = true);
+        let authority = context.runtime_authority_mut();
+        let may = |window: &str, command: &str| {
+            authority.resolve_access(command, window, window, &tauri::ipc::Origin::Local).is_some()
+        };
+        assert!(may("main", "delete_item"));
+        assert!(may("main", "plugin:dialog|message"));
+        assert!(may("command_palette", "paste_item"));
+        assert!(may("snipper-1", "finalize_screenshot"), "the picker on a second screen");
+        for window in ["replay_toast", "screenshot_popup", "recorder_bar", "snipper"] {
+            assert!(may(window, "get_settings") && may(window, "plugin:event|listen"), "{window}");
+            for command in [
+                "list_items", "delete_item", "export_vault", "set_vault_password", "update_settings",
+                "discard_recording", "plugin:dialog|open", "plugin:process|restart", "plugin:event|emit",
+                "plugin:clipboard-manager|read_text", "plugin:fs|read_file", "plugin:shell|open",
+            ] {
+                assert!(!may(window, command), "{window} can call {command}");
+            }
+        }
+        assert!(!may("command_palette", "set_vault_password"));
+        assert!(!may("main", "plugin:clipboard-manager|read_text"));
     }
 }
 

@@ -81,7 +81,15 @@
   - Replay: `status()` never waits for a restart; a test recording ends when replay stops, or after 20 s. The area picker is opened off the main thread, because a second screen's window is made then
   - Not changed: everything still shares one library connection, so a search can wait for a big write, but nothing freezes meanwhile
   - Checks: 185 Rust tests, `scripts/ui_check.py` 84. **Not run in the real app:** try paste (one, several, type-out), the area picker on both screens by shortcut, tray and button, and changing replay settings
-  - **Next:** the rest of the medium, low and performance tables in `docs/v2/AUDIT.md`: B15/F23 (permissions), B29/F25 (releases without tests)
+- [x] Permissions: one file per window in `src-tauri/capabilities`, with only what its page uses. `build.rs` takes the command list from `lib.rs`, so a new command is refused until a window is given it
+  - `node scripts/permissions_check.mjs` follows the code of each page and fails on anything missing, unused or shared (`--print` lists what each needs). Also in `check.yml`
+  - Content policy in `tauri.conf.json`: only our own files, `asset:`, `data:`/`blob:` pictures and KLIPY. `ui_check.py` serves the pages with it
+  - Saving a snip or backup and picking a background: the file chooser is opened by Rust, the page never names the path. Restoring a backup still passes the path (it is only read). The video editor may only touch files in our recordings folder or in the library
+  - Removed: 10 commands no window used, and the plugins for files, shell and clipboard
+  - Found on the way: compact mode was never allowed to resize its window (`set-min-size`), now it is. The picture folder in the asset scope was misspelt (`$PICTURES`)
+  - Changed: a theme whose background is a web address no longer loads it
+  - Checks: 187 Rust tests, `scripts/ui_check.py` 86, permission check 7 windows. **Not run in the real app:** open every window, compact mode, thumbnails and video, GIFs, theme pictures, save dialogs, update check; and on Linux the content policy
+  - **Next:** the rest of the medium, low and performance tables in `docs/v2/AUDIT.md`: B29/F25 (releases without tests)
 - [x] Search (`db.rs`): the popup walks `idx_items_best` instead of sorting every match. Library search ignores case in all languages (`has`, not LIKE) and no longer matches inside picture data. 174 Rust tests. Speed: `docs/v2/BENCHMARKS.md`
 
 Known limits of step 1: folders under `backups` are never deleted automatically, and restoring an encrypted backup through the UI is covered by backend tests only.

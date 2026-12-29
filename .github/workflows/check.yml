@@ -41,6 +41,7 @@ jobs:
 
       - run: npm ci
       - run: npm run build
+      - run: node scripts/permissions_check.mjs
 
       - name: Rust tests
         working-directory: src-tauri

@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "screenshot-popup",
+  "description": "The preview after a screenshot or recording. Checked by scripts/permissions_check.mjs",
+  "windows": [
+    "screenshot_popup"
+  ],
+  "permissions": [
+    "allow-close-screenshot-popup",
+    "allow-get-settings",
+    "allow-open-in-library",
+    "allow-open-video-editor",
+    "allow-window-ready",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-hide"
+  ]
+}

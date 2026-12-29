@@ -3,19 +3,24 @@
 Usage: npx vite build && python scripts/ui_check.py [dist folder]
 Needs: pip install playwright, and Chrome or Edge.
 """
+import base64
 import functools
+import hashlib
 import http.server
 import json
 import pathlib
+import re
 import sys
 import threading
 
 from playwright.sync_api import sync_playwright
 
+CONFIG = pathlib.Path(__file__).parent.parent / "src-tauri" / "tauri.conf.json"
 DIST = sys.argv[1] if len(sys.argv) > 1 else str(pathlib.Path(__file__).parent.parent / "dist")
 
 FAKE = r"""
 (() => {
+  document.addEventListener("securitypolicyviolation", (e) => console.error("POLICY", e.effectiveDirective, e.blockedURI));
   const callbacks = {}, listeners = {}, calls = [];
   let next = 1, gifFails = false, searchDelay = 0, deleteDelay = 0, settingsDelays = [], countDelays = [];
   const item = (id, type, text, pinned = false) => ({
@@ -104,7 +109,21 @@ def check(name, ok, detail=""):
     print(("PASS  " if ok else "FAIL  ") + name + (f"  ({detail})" if detail != "" else ""))
 
 
+def content_policy():
+    """What Tauri will send with every page: the policy plus a hash for each script in index.html."""
+    csp = json.loads(CONFIG.read_text("utf-8"))["app"]["security"]["csp"] or {}
+    html = pathlib.Path(DIST, "index.html").read_text("utf-8")
+    hashes = ["'sha256-%s'" % base64.b64encode(hashlib.sha256(s.encode()).digest()).decode()
+              for s in re.findall(r"<script>(.*?)</script>", html, re.S)]
+    return "; ".join(f"{name} {value}" + (" " + " ".join(hashes) if name == "script-src" else "") for name, value in csp.items())
+
+
 class Quiet(http.server.SimpleHTTPRequestHandler):
+    def end_headers(self):
+        if self.path.startswith("/index.html"):
+            self.send_header("Content-Security-Policy", content_policy())
+        super().end_headers()
+
     def log_message(self, *args):
         pass
 
@@ -119,8 +138,11 @@ with sync_playwright() as p:
     except Exception:
         browser = p.chromium.launch(channel="msedge")
 
+    blocked = []
+
     def open_page(query="", settings=None, mixed=False, missed=None, locked=False, transforms=[], **options):
         page = browser.new_page(viewport={"width": 1000, "height": 700}, **options)
+        page.on("console", lambda m: blocked.append(m.text) if m.text.startswith("POLICY") else None)
         page.on("pageerror", lambda e: print("      page error:", str(e)[:200]))
         page.add_init_script(f"window.fakeOptions = {json.dumps({'settings': settings or {}, 'mixed': mixed, 'missed': missed, 'locked': locked, 'transforms': transforms})}")
         page.add_init_script(FAKE)
@@ -341,6 +363,25 @@ with sync_playwright() as p:
     side = page.locator("span.font-medium > span.tabular-nums").first.inner_text()
     check("counts: a late answer does not replace a newer one", side == "699", side)
     page.close()
+
+    # Every window has a content policy that stops anything that is not part of SnipClip
+    for query in ("", "?mode=snip", "?view=popup", "?view=recorder", "?view=palette", "?view=video-editor", "?view=replay-toast"):
+        open_page(query).close()
+    page = open_page()
+    ordinary = list(blocked)
+    blocked.clear()
+    page.evaluate("""async () => {
+      await fetch("https://example.com/steal").catch(() => {});
+      new Image().src = "https://example.com/seen.png";
+      const s = document.createElement("script"); s.textContent = "window.injected = true"; document.head.append(s);
+      const f = document.createElement("iframe"); f.src = "https://example.com"; document.body.append(f);
+    }""")
+    page.wait_for_timeout(300)
+    stopped = sorted({b.split()[1] for b in blocked})
+    check("policy: outside addresses and added scripts are blocked",
+          stopped == ["connect-src", "frame-src", "img-src", "script-src-elem"] and not page.evaluate("window.injected"), stopped)
+    page.close()
+    blocked.clear()
 
     # A clip that was only translated later must not steal the selection
     page = open_page()
@@ -621,6 +662,8 @@ with sync_playwright() as p:
     names = page.evaluate("[...document.querySelectorAll('[role=option]')].map(o => o.getAttribute('aria-label') || o.innerText)")
     check("keyboard, Wall: a text is announced with its words", any("clip 1" in n for n in names), names[:3])
     page.close()
+    ordinary += blocked
+    check("policy: nothing SnipClip does itself is blocked", not ordinary, sorted(set(ordinary))[:5])
     browser.close()
 
 print(f"{sum(results)} of {len(results)} passed")

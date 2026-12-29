@@ -1,0 +1,21 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "video-editor",
+  "description": "The video editor. Checked by scripts/permissions_check.mjs",
+  "windows": [
+    "video_editor"
+  ],
+  "permissions": [
+    "allow-close-video-editor",
+    "allow-discard-recording",
+    "allow-get-settings",
+    "allow-process-video-clip",
+    "allow-save-processed-recording",
+    "allow-video-editor-ready",
+    "allow-video-editor-source",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-start-dragging"
+  ]
+}

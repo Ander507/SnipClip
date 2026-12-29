@@ -1,0 +1,32 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "command-palette",
+  "description": "The clipboard popup. Checked by scripts/permissions_check.mjs",
+  "windows": [
+    "command_palette"
+  ],
+  "permissions": [
+    "allow-clear-history",
+    "allow-copy-text",
+    "allow-get-settings",
+    "allow-hide-command-palette",
+    "allow-item-thumbnail",
+    "allow-klipy-gifs",
+    "allow-open-in-library",
+    "allow-open-url",
+    "allow-paste-file",
+    "allow-paste-item",
+    "allow-paste-items",
+    "allow-paste-target-info",
+    "allow-paste-text",
+    "allow-prepare-gif",
+    "allow-search-clipboard",
+    "allow-toggle-pin",
+    "allow-transform-options",
+    "allow-transform-preview",
+    "core:event:allow-emit",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-hide"
+  ]
+}
