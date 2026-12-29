@@ -43,6 +43,8 @@ const SEGMENT_SECONDS: u32 = 1;
 const KEEP_MARGIN: u64 = 4;
 /// Restart ffmpeg this often (fresh T0). Must stay far below the ~26.5 h 33-bit PTS wrap.
 const ROTATE_AFTER: Duration = Duration::from_secs(6 * 60 * 60);
+/// A segment is finished every second. When none is for this long, ffmpeg has stopped working.
+const STUCK_AFTER: Duration = Duration::from_secs(10);
 /// A run counts as working once it lasted this long; broken ones exit sooner.
 const PROVEN_AFTER: Duration = Duration::from_secs(2);
 /// With less free disk space than this, replay pauses.
@@ -118,6 +120,9 @@ enum Source {
     /// A made-up picture instead of the screen: size, and seconds until ffmpeg exits.
     #[cfg(test)]
     Fake(&'static str, u32),
+    /// Two seconds of picture, and then ffmpeg stays but nothing comes any more.
+    #[cfg(test)]
+    Hangs,
 }
 
 #[derive(Clone, Debug)]
@@ -145,6 +150,8 @@ impl Pipeline {
             Source::GdiGrab => "GDI (fallback)".into(),
             #[cfg(test)]
             Source::Fake(size, _) => size.into(),
+            #[cfg(test)]
+            Source::Hangs => "hangs".into(),
         }
     }
 }
@@ -346,8 +353,13 @@ impl Run {
         self.audio_stop.store(true, Ordering::SeqCst);
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // Ends when the pipe breaks, unless a sound driver holds it up. Quitting must not wait
+        // for that.
         if let Some(a) = self.audio.take() {
-            let _ = a.join();
+            let started = Instant::now();
+            while !a.is_finished() && started.elapsed() < Duration::from_secs(2) {
+                thread::sleep(Duration::from_millis(5));
+            }
         }
         self.stderr
             .take()
@@ -527,6 +539,7 @@ fn supervise(
 
         let mut last_janitor = Instant::now();
         let mut last_tick = Instant::now();
+        let mut last_segment = Instant::now();
         // First segment number not seen yet while the clock was still right.
         let mut unseen = start_index;
         let exit = loop {
@@ -543,6 +556,11 @@ fn supervise(
             // The long tick is for PCs that sleep without stopping the "awake" clock
             if watch.jumped(clocks()) || last_tick.elapsed() > Duration::from_secs(10) {
                 break RunExit::ClockJumped;
+            }
+            if next > unseen {
+                last_segment = Instant::now();
+            } else if last_segment.elapsed() >= STUCK_AFTER {
+                break RunExit::Stuck;
             }
             unseen = next;
             last_tick = Instant::now();
@@ -569,6 +587,7 @@ fn supervise(
                 let found = probe(&[Source::DdaGrab]);
                 last_fast_try = Instant::now();
                 last_tick = last_fast_try;
+                last_segment = last_fast_try;
                 if let Some(better) = found {
                     retry_fast = retry_fast_first;
                     break RunExit::Better(better);
@@ -578,6 +597,7 @@ fn supervise(
             thread::sleep(Duration::from_millis(200));
         };
 
+        let stuck = matches!(exit, RunExit::Stuck);
         let log = run.kill();
         match exit {
             RunExit::Stopped => break,
@@ -602,13 +622,13 @@ fn supervise(
             }
             // Handled at the top of the loop
             RunExit::DiskFull => continue,
-            RunExit::Died => {}
+            RunExit::Died | RunExit::Stuck => {}
         }
         // ffmpeg died on its own (lost the duplication output on a mode switch, GPU reset…)
         let tail: String = log.lines().rev().take(3).collect::<Vec<_>>().join(" | ");
-        eprintln!("replay ffmpeg exited: {tail}");
+        eprintln!("replay ffmpeg {}: {tail}", if stuck { "stopped responding" } else { "exited" });
         failures = if started.elapsed() > Duration::from_secs(30) { 1 } else { failures + 1 };
-        if failures >= 2 {
+        if failures >= 2 || stuck {
             chosen = None;
         }
         set_status(shared, |s| {
@@ -629,6 +649,8 @@ fn supervise(
 enum RunExit {
     Stopped,
     Died,
+    /// ffmpeg is still there but records nothing.
+    Stuck,
     DiskFull,
     Rotate,
     /// The PC slept or its clock was set.
@@ -724,6 +746,13 @@ fn video_input_args(
         #[cfg(test)]
         Source::Fake(size, seconds) => {
             let graph = format!("testsrc=size={size}:rate={fps}:duration={seconds},realtime,{clock},format=yuv420p");
+            (vec!["-f".into(), "lavfi".into(), "-i".into(), graph], Vec::new())
+        }
+        #[cfg(test)]
+        Source::Hangs => {
+            let graph = format!(
+                "testsrc=size=320x180:rate={fps},setpts='PTS+gte(N,{fps}*2)*900/TB',realtime=limit=1000,{clock},format=yuv420p"
+            );
             (vec!["-f".into(), "lavfi".into(), "-i".into(), graph], Vec::new())
         }
         Source::GdiGrab => {
@@ -1615,6 +1644,22 @@ mod tests {
         let (_, seconds) = rig.save();
         // All of the first run but its last, cut off piece, and at least two of the second
         assert!(seconds > restart as f64 + 0.5, "{seconds}, restarted after {restart}");
+    }
+
+    #[test]
+    fn a_recorder_that_hangs_is_replaced() {
+        let probes = AtomicU64::new(0);
+        let probe = move |sources: &[Source]| {
+            if sources == [Source::DdaGrab] {
+                return None; // a faster method would replace it too
+            }
+            let first = probes.fetch_add(1, Ordering::SeqCst) == 0;
+            Some(if first { Pipeline { source: Source::Hangs, ..fake("", 0) } } else { fake("320x180", 60) })
+        };
+        let rig = Rig::start("hang", 30, probe, clocks);
+        rig.wait("the second run", |r| r.run_has(1, 2));
+        assert!(rig.shared.status.lock().running);
+        assert!(rig.save().1 > 2.5, "what came before the hang is kept");
     }
 
     #[test]

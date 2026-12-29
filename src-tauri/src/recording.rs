@@ -448,15 +448,22 @@ pub(crate) fn pick_encoder(ffmpeg: &Path, width: u32, height: u32) -> &'static s
     })
 }
 
+/// An encoder that takes no picture for this long has stopped working. Far longer than a busy
+/// computer needs for one.
+const STUCK_AFTER: Duration = Duration::from_secs(15);
+
 struct PipeEncoder {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     frames: RawMkv<ChildStdin>,
     stderr: Option<JoinHandle<String>>,
+    /// Since when it is working on something; `None` between pictures.
+    busy: Arc<Mutex<Option<Instant>>>,
 }
 
 impl PipeEncoder {
     fn spawn(ffmpeg: &Path, encoder: &str, output: &Path, w: u32, h: u32, fps: u32) -> Result<Self, String> {
-        let mut child = ffmpeg_command(ffmpeg)
+        let mut command = ffmpeg_command(ffmpeg);
+        command
             .args(["-y", "-hide_banner", "-loglevel", "error"])
             // the stream describes itself completely, so there is nothing to analyse first
             .args(["-probesize", "32", "-analyzeduration", "0", "-f", "matroska", "-i", "-"])
@@ -468,7 +475,12 @@ impl PipeEncoder {
             .args(["-g", &(fps * 2).to_string()])
             // written out at least once a second, so a crash costs at most that
             .args(["-flush_packets", "1", "-f", "matroska", "-cluster_time_limit", "1000"])
-            .arg(output)
+            .arg(output);
+        Self::start(command, w, h, fps, STUCK_AFTER)
+    }
+
+    fn start(mut command: Command, w: u32, h: u32, fps: u32, stuck_after: Duration) -> Result<Self, String> {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -478,20 +490,51 @@ impl PipeEncoder {
         // Drain stderr continuously: if the pipe fills on a long recording, ffmpeg blocks.
         let stderr = child.stderr.take().map(spawn_stderr_drain);
         let stdin = child.stdin.take().ok_or("ffmpeg stdin unavailable")?;
+        let child = Arc::new(Mutex::new(child));
+        let busy = Arc::new(Mutex::new(Some(Instant::now())));
+        // Writing to a hung ffmpeg never returns, so another thread has to end it. That breaks
+        // the pipe. Goes away with the encoder.
+        let (ffmpeg, since) = (Arc::downgrade(&child), Arc::downgrade(&busy));
+        thread::spawn(move || {
+            const LOOK: Duration = Duration::from_millis(200);
+            let (mut task, mut waited) = (None, Duration::ZERO);
+            while let (Some(child), Some(busy)) = (ffmpeg.upgrade(), since.upgrade()) {
+                let now = *busy.lock();
+                // Counted here and not taken from the clock, which goes on while the PC sleeps
+                waited = if now.is_some() && now == task { waited + LOOK } else { Duration::ZERO };
+                task = now;
+                if waited >= stuck_after {
+                    eprintln!("the video encoder stopped responding");
+                    let _ = child.lock().kill();
+                    return;
+                }
+                drop((child, busy));
+                thread::sleep(LOOK);
+            }
+        });
         let frames = RawMkv::new(stdin, w, h, fps).map_err(map_encoder_io_error)?;
-        Ok(Self { child, frames, stderr })
+        *busy.lock() = None;
+        Ok(Self { child, frames, stderr, busy })
     }
 
     fn write(&mut self, at: Duration, bgra: &[u8]) -> Result<(), String> {
-        self.frames
-            .write_frame(at.as_micros() as u64, bgra)
-            .map_err(map_encoder_io_error)
+        *self.busy.lock() = Some(Instant::now());
+        let written = self.frames.write_frame(at.as_micros() as u64, bgra).map_err(map_encoder_io_error);
+        *self.busy.lock() = None;
+        written
     }
 
     fn finish(self) -> Result<(), String> {
-        let Self { mut child, frames, stderr } = self;
+        let Self { child, frames, stderr, busy } = self;
+        *busy.lock() = Some(Instant::now());
         drop(frames.into_inner()); // end of input, so ffmpeg completes the file
-        let status = child.wait().map_err(|e| e.to_string())?;
+        let status = loop {
+            // not `wait`, which would keep the child from being ended when it hangs
+            if let Some(status) = child.lock().try_wait().map_err(|e| e.to_string())? {
+                break status;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
         let log = stderr.and_then(|h| h.join().ok()).unwrap_or_default();
         if status.success() {
             Ok(())
@@ -930,6 +973,7 @@ pub fn stop_region_recording() -> Result<Finished, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     const fn s(n: u64) -> Duration {
         Duration::from_secs(n)
@@ -1043,6 +1087,57 @@ mod tests {
         });
         assert!(times.is_sorted() && *times.last().unwrap() > Duration::from_millis(400), "{times:?}");
         assert!(times.len() <= 4, "skipped pictures must not pile up: {times:?}");
+    }
+
+    #[test]
+    fn an_encoder_that_hangs_ends_the_recording_instead_of_blocking_it() {
+        // runs for a minute and never takes a picture
+        let hung = || {
+            let mut command = ffmpeg_command(ffmpeg());
+            command.args(["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "nullsrc=duration=60,realtime"]);
+            command.args(["-f", "null", "-"]);
+            PipeEncoder::start(command, 320, 180, 30, Duration::from_secs(1)).unwrap()
+        };
+        let started = Instant::now();
+        let mut encoder = hung();
+        let mut refused = false;
+        for i in 0..100 {
+            refused |= encoder.write(Duration::from_millis(i * 33), &[0; 320 * 180 * 4]).is_err();
+        }
+        assert!(refused);
+        assert!(encoder.finish().is_err());
+        assert!(hung().finish().is_err());
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn pictures_are_taken_at_an_even_pace() {
+        let clock: SharedClock = Arc::new(Mutex::new(Some(RecordingClock::start(RecordFormat::Mp4))));
+        let stop = AtomicBool::new(false);
+        let taken = AtomicUsize::new(0);
+        let (tx, rx) = mpsc::sync_channel(2);
+        let (_keep, recycled) = mpsc::channel();
+        let capture = |_: &mut Vec<u8>| {
+            taken.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        };
+        thread::scope(|scope| {
+            scope.spawn(|| pump_frames(&capture, &clock, 60, &stop, tx, recycled, None, Duration::from_secs(1)));
+            scope.spawn(|| {
+                thread::sleep(Duration::from_secs(1));
+                stop.store(true, Ordering::SeqCst);
+            });
+            // each arrives in its own turn, not in bursts
+            let late: Vec<f64> = rx
+                .iter()
+                .map(|frame| (running_time(&clock).unwrap().as_secs_f64() - frame.at.as_secs_f64()) * 1000.0)
+                .collect();
+            let mut sorted = late.clone();
+            sorted.sort_by(f64::total_cmp);
+            println!("ms] late by median {:.2}, worst {:.2}", sorted[sorted.len() / 2], sorted[sorted.len() - 1]);
+            assert!(sorted[sorted.len() / 2] < 8.0, "{late:?}");
+        });
+        assert!((30..=62).contains(&taken.load(Ordering::SeqCst)), "{taken:?}");
     }
 
     #[test]

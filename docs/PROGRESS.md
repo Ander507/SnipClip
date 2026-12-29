@@ -108,7 +108,14 @@
   - Lowering the limit a lot, or clearing, gives the disk space back
   - 100,000 small made-up text clips, test build, idle priority (`full_history_speed`): copy with a full history 55 to 12 ms, limit from 100,000 to 50 29.7 to 2.3 s, first page 0.5 ms, counts 14 ms. Not measured with thousands of real pictures
   - 204 Rust tests (3 of 3 full runs), 90 interface checks. Not tried in the real app
-  - **Next:** the rest of the medium, low and performance tables in `docs/v2/AUDIT.md`: C19/C20/C22 (recording), F24 (error screen)
+- [x] Recording: sound device, hangs, pacing (C19, C20, C22)
+  - Sound follows the default device within a second (`left_behind` in `system_audio.rs`), in replay and area recordings. Tried with made-up devices; the check itself was tried on the real one, a real switch was not
+  - Replay: no finished segment for 10 s means ffmpeg hangs, so it is replaced and the method is chosen anew. Older footage is kept
+  - Area recording: an encoder that takes no picture for 15 s is ended, the footage so far is kept and Stop works. Before, Stop waited forever
+  - C22 was already fixed by the recorder rewrite; now has a test. At 60 fps pictures are taken 0.45 ms late by median, 12.9 ms at worst (made-up picture)
+  - Still without a time limit: the ffmpeg steps that write the finished file (`run_ffmpeg`, `run_helper`)
+  - 208 Rust tests, 3 of 3 full runs. Not tried in the real app
+  - **Next:** the rest of the medium, low and performance tables in `docs/v2/AUDIT.md`: F24 (error screen), startup time
 - [x] Search (`db.rs`): the popup walks `idx_items_best` instead of sorting every match. Library search ignores case in all languages (`has`, not LIKE) and no longer matches inside picture data. 174 Rust tests. Speed: `docs/v2/BENCHMARKS.md`
 
 Known limits of step 1: folders under `backups` are never deleted automatically, and restoring an encrypted backup through the UI is covered by backend tests only.
