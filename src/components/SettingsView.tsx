@@ -72,6 +72,7 @@ import {
   type ThemePreference,
 } from "../lib/theme";
 import { BackupSettings } from "./BackupSettings";
+import { HistoryLimit } from "./HistoryLimit";
 import { VideoToolsRow } from "./VideoTools";
 import { VaultPasswordSettings } from "./VaultPasswordSettings";
 import { ThemeEditor } from "./ThemeEditor";
@@ -298,7 +299,7 @@ const ALL_SETTINGS_SECTIONS = [
     label: "Window",
     icon: AppWindow,
     keywords:
-      "window compact dock always on top floating vault win+v pins history max unpinned items",
+      "window compact dock always on top floating vault win+v pins",
   },
   {
     id: "popup",
@@ -350,7 +351,7 @@ const ALL_SETTINGS_SECTIONS = [
     label: "Storage",
     icon: Trash2,
     keywords:
-      "vault storage cleanup clear history delete all unpinned reboot auto-clear frequency daily weekly never purge danger",
+      "vault storage limit clips to keep max items disk space size cleanup clear history delete all unpinned reboot auto-clear frequency daily weekly never purge danger",
   },
   {
     id: "updates",
@@ -1702,32 +1703,6 @@ export function SettingsView({
               onChange={(v) => setDraft((prev) => (prev ? { ...prev, mainAlwaysOnTop: v } : prev))}
             />
           </label>
-          <div className="rounded-lg border border-line bg-raised px-4 py-3">
-            <div className="flex items-center justify-between gap-4">
-              <div className="min-w-0">
-                <span className="block text-[13px] text-fg-secondary">Max clipboard history</span>
-                <span className="text-[11px] text-fg-muted">
-                  Unpinned items only (50–1000). Pins are never auto-trimmed.
-                </span>
-              </div>
-              <span className="shrink-0 font-mono text-[12px] text-fg-muted">
-                {draft.maxHistory}
-              </span>
-            </div>
-            <input
-              type="range"
-              min={50}
-              max={1000}
-              step={50}
-              value={draft.maxHistory}
-              onChange={(e) =>
-                setDraft((prev) =>
-                  prev ? { ...prev, maxHistory: Number(e.target.value) } : prev
-                )
-              }
-              className="mt-3 h-1.5 w-full cursor-pointer accent-accent"
-            />
-          </div>
         </SettingsSection>
 
         <SettingsSection id="popup" query={search}>
@@ -2117,12 +2092,17 @@ export function SettingsView({
         <SettingsSection id="cleanup" query={search}>
           <div>
             <h3 className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
-              <Trash2 size={11} /> Vault &amp; storage cleanup
+              <Trash2 size={11} /> Storage &amp; cleanup
             </h3>
             <p className="mt-1 text-[12px] text-fg-muted">
-              Automatically purge unpinned history. Pinned items are always kept.
+              How much is kept, and when it is cleared. Pinned clips are always kept.
             </p>
           </div>
+
+          <HistoryLimit
+            value={draft.maxHistory}
+            onChange={(maxHistory) => setDraft((prev) => (prev ? { ...prev, maxHistory } : prev))}
+          />
 
           <div className="space-y-0 rounded-lg border border-line bg-raised">
             <label className="flex cursor-pointer items-center justify-between gap-4 px-4 py-3">

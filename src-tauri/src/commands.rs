@@ -27,8 +27,9 @@ pub fn list_items(
     category: Option<String>,
     query: Option<String>,
     limit: Option<i64>,
+    after: Option<crate::db::Place>,
 ) -> Result<Vec<ClipboardItem>, String> {
-    db.list(category.as_deref(), query.as_deref(), limit.unwrap_or(200))
+    db.list_after(category.as_deref(), query.as_deref(), limit.unwrap_or(200), after.as_ref())
 }
 
 #[tauri::command(async)]
@@ -1155,6 +1156,11 @@ pub fn toggle_clipboard_paused(app: AppHandle) -> bool {
 #[tauri::command(async)]
 pub fn get_running_apps() -> Vec<String> {
     apps::list_running_apps()
+}
+
+#[tauri::command(async)]
+pub fn library_size(db: State<'_, Arc<Database>>) -> Result<u64, String> {
+    db.size()
 }
 
 /// Per-category counts for the sidebar (all / text / images / screenshots / videos / links / pinned).

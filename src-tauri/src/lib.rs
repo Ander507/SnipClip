@@ -124,6 +124,7 @@ pub fn run() {
             commands::toggle_clipboard_paused,
             commands::get_running_apps,
             commands::category_counts,
+            commands::library_size,
             commands::export_vault,
             commands::prepare_vault_import,
             commands::confirm_vault_import,

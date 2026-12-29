@@ -3,6 +3,8 @@ import { DEFAULT_SETTINGS } from "./types";
 import { normalizeAccent, normalizeBackdrop, normalizeThemeMode } from "./theme";
 import { normalizeUiPrefs } from "./uiPrefs";
 
+export const HISTORY_STEPS = [50, 100, 250, 500, 1000, 2500, 5000, 10_000, 25_000, 50_000, 100_000];
+
 /** Fill gaps from older saves (missing / null fields) and clamp ranges. */
 export function normalizeAppSettings(s: AppSettings): AppSettings {
   return {
@@ -31,7 +33,7 @@ export function normalizeAppSettings(s: AppSettings): AppSettings {
     directPasteEnabled: s.directPasteEnabled ?? false,
     compactDock: s.compactDock ?? false,
     mainAlwaysOnTop: s.mainAlwaysOnTop ?? false,
-    maxHistory: Math.min(1000, Math.max(50, s.maxHistory ?? 500)),
+    maxHistory: Math.min(100_000, Math.max(50, s.maxHistory ?? 1000)),
     uiScale: Math.min(125, Math.max(90, s.uiScale ?? 100)),
     uiPrefs: normalizeUiPrefs(s.uiPrefs),
     klipyApiKey: (s.klipyApiKey ?? "").trim(),

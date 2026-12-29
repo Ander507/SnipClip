@@ -10,7 +10,7 @@ Competitor cells are what the vendor documents, not what we tested. Nothing here
 
 | Feature | SnipClip 1.8.1 | Windows Win+V | Ditto | V2 target |
 |---|---|---|---|---|
-| History size | ◐ 50–1000 unpinned | 25 items, 4 MB each [W1] | ● user-set limit [D1] | 100,000+ |
+| History size | ● 50–100,000 unpinned | 25 items, 4 MB each [W1] | ● user-set limit [D1] | 100,000+ |
 | Survives a restart | ● | ◐ pinned items only [W1] | ● | ● |
 | Honours "do not record" clipboard flags | **○** | ● [W2] | ● [D2] | ● |
 | Ignore list by app | ● 32 entries | ? | ● [D1] | ●, with password managers preset |

@@ -168,7 +168,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   compactDock: false,
   mainAlwaysOnTop: false,
   /** Cap unpinned vault items (50–1000). Pinned are never trimmed by this. */
-  maxHistory: 500,
+  maxHistory: 1000,
   /** UI zoom percent (90–125). */
   uiScale: 100,
   uiPrefs: DEFAULT_UI_PREFS,

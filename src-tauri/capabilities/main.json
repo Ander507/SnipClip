@@ -11,6 +11,7 @@
     "allow-cancel-ffmpeg-download",
     "allow-cancel-vault-import",
     "allow-category-counts",
+    "allow-library-size",
     "allow-clear-history",
     "allow-confirm-vault-import",
     "allow-copy-image",

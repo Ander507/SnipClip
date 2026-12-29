@@ -43,7 +43,11 @@ FAKE = r"""
   const find = (q) => items.filter((i) => !q || i.content.includes(q));
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const commands = {
-    list_items: ({ category, query, limit }) => find(query).filter((i) => inTab(i, category)).slice(0, limit),
+    list_items: ({ category, query, limit, after }) => {
+      const found = find(query).filter((i) => inTab(i, category));
+      const from = after ? found.findIndex((i) => i.createdAt < after.createdAt) : 0;
+      return from < 0 ? [] : found.slice(from, from + limit); },
+    library_size: () => 201_000_000,
     search_clipboard: async ({ query, limit }) => { const found = find(query).slice(0, limit ?? 25); await sleep(searchDelay); return found; },
     category_counts: async () => { const n = items.length; await sleep(countDelays.shift() ?? 0);
       return [["all", n], ["links", 70], ["text", 630]]; },
@@ -206,9 +210,23 @@ with sync_playwright() as p:
         page.wait_for_timeout(60)
     check("library: scrolling reaches the oldest of 700 clips", page.get_by_text("clip 700", exact=True).count() > 0)
     page.wait_for_timeout(300)
+    most = page.evaluate("Math.max(...fake.calls.filter(c => c.cmd === 'list_items').map(c => c.args.limit))")
+    check("library: scrolling asks only for what comes next", most == 200, most)
     before = page.evaluate("fake.count('list_items')")
     page.wait_for_timeout(600)
     check("library: loading stops at the end", page.evaluate("fake.count('list_items')") == before, before)
+    page.close()
+
+    # How many clips to keep
+    page = open_page(settings={"maxHistory": 650})
+    page.get_by_role("button", name="Settings").first.click()
+    slider = page.get_by_role("slider", name="Clips to keep")
+    check("history: a limit from an older version is kept", slider.get_attribute("aria-valuetext") == "650 clips", slider.get_attribute("aria-valuetext"))
+    check("history: shows what the library takes", page.get_by_text("uses 192 MB").count() == 1)
+    slider.focus()
+    page.keyboard.press("End")
+    page.wait_for_timeout(200)
+    check("history: up to 100,000 clips", re.sub(r"\D", "", slider.get_attribute("aria-valuetext")) == "100000", slider.get_attribute("aria-valuetext"))
     page.close()
 
     # The three views

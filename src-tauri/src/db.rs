@@ -1,6 +1,7 @@
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use chrono::{DateTime, Utc};
 use crate::vault::VaultKey;
-use rusqlite::types::Value;
+use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -68,6 +69,47 @@ fn list_columns(prefix: &str) -> String {
     )
 }
 
+/// Where a clip is in the list.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Place {
+    pub is_pinned: bool,
+    pub created_at: String,
+    pub id: i64,
+}
+
+/// Pictures travel as text (a data URL) but are stored as they are, which takes a quarter less
+/// space. Versions before 2 stored the text, and such clips stay that way.
+fn to_store<'a>(content_type: &str, content: &'a str) -> ToSqlOutput<'a> {
+    if matches!(content_type, "image" | "screenshot") {
+        let bytes = content
+            .split_once(";base64,")
+            .and_then(|(_, b64)| B64.decode(b64).ok())
+            .filter(|bytes| picture_url(bytes).is_some_and(|url| url == content));
+        if let Some(bytes) = bytes {
+            return ToSqlOutput::Owned(Value::Blob(bytes));
+        }
+    }
+    ToSqlOutput::Borrowed(ValueRef::Text(content.as_bytes()))
+}
+
+fn picture_url(bytes: &[u8]) -> Option<String> {
+    let kind = match image::guess_format(bytes).ok()? {
+        image::ImageFormat::Png => "png",
+        image::ImageFormat::Jpeg => "jpeg",
+        image::ImageFormat::WebP => "webp",
+        _ => return None,
+    };
+    Some(format!("data:image/{kind};base64,{}", B64.encode(bytes)))
+}
+
+fn from_store(value: ValueRef<'_>) -> rusqlite::Result<String> {
+    match value {
+        ValueRef::Blob(bytes) => Ok(picture_url(bytes).unwrap_or_default()),
+        other => Ok(other.as_str()?.to_string()),
+    }
+}
+
 /// Optional capture metadata stored alongside a new item.
 #[derive(Debug, Clone, Default)]
 pub struct ItemMeta {
@@ -82,7 +124,7 @@ fn item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClipboardItem> {
     Ok(ClipboardItem {
         id: row.get(0)?,
         content_type: row.get(1)?,
-        content: row.get(2)?,
+        content: from_store(row.get_ref(2)?)?,
         preview: row.get(3)?,
         is_pinned: row.get::<_, i64>(4)? != 0,
         created_at: row.get(5)?,
@@ -213,7 +255,7 @@ pub struct AppSettings {
     /// Keep the main vault window above other apps.
     #[serde(default)]
     pub main_always_on_top: bool,
-    /// Max unpinned items retained (50–1000). Pinned items are never trimmed by this.
+    /// Max unpinned items retained (50–100,000). Pinned items are never trimmed by this.
     #[serde(default = "default_max_history")]
     pub max_history: u32,
     /// UI scale percent (90–125).
@@ -305,7 +347,7 @@ fn default_auto_translate_target_lang() -> String {
 }
 
 fn default_max_history() -> u32 {
-    500
+    1000
 }
 
 fn default_ui_scale() -> u32 {
@@ -313,7 +355,7 @@ fn default_ui_scale() -> u32 {
 }
 
 fn clamp_max_history(n: u32) -> u32 {
-    n.clamp(50, 1000)
+    n.clamp(50, 100_000)
 }
 
 fn clamp_ui_scale(n: u32) -> u32 {
@@ -543,7 +585,8 @@ fn add_text_search(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 /// Bump when the table layout changes, and add the step to `apply_schema`.
-pub const SCHEMA_VERSION: i64 = 1;
+/// 2: pictures are stored as they are, see `to_store`. Nothing to upgrade.
+pub const SCHEMA_VERSION: i64 = 2;
 
 pub const NEWER_VERSION: &str =
     "This library was made by a newer version of SnipClip. Update SnipClip to open it.";
@@ -595,6 +638,16 @@ struct Deleted {
 
 const DELETED_COLUMNS: &str = "id, content_type, preview, is_pinned, created_at, use_count, \
     last_used_at, source_app, width, height, content";
+
+/// It overwrites what is deleted, like the library itself.
+const SEARCH_INDEX: &str = "
+    CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
+        body,
+        content_type UNINDEXED,
+        tokenize = 'porter unicode61'
+    );
+    INSERT INTO items_fts(items_fts, rank) VALUES ('secure-delete', 1);
+";
 
 /// Created after `move_content_last`, because rebuilding the table drops its indexes.
 /// `idx_items_pinned` is gone on purpose: the composite index covers it and also serves the
@@ -785,14 +838,10 @@ impl Database {
                 key TEXT PRIMARY KEY NOT NULL,
                 value TEXT NOT NULL
             );
-            CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
-                body,
-                content_type UNINDEXED,
-                tokenize = 'porter unicode61'
-            );
             ",
         )
         .map_err(|e| e.to_string())?;
+        conn.execute_batch(SEARCH_INDEX).map_err(|e| e.to_string())?;
 
         // Frecency columns — older vaults predate them, so ignore duplicates.
         let _ = conn.execute(
@@ -815,9 +864,6 @@ impl Database {
             )
             .map_err(|e| e.to_string())?;
         }
-        // The same for the search index
-        conn.execute_batch("INSERT INTO items_fts(items_fts, rank) VALUES ('secure-delete', 1);")
-            .map_err(|e| e.to_string())?;
         Self::wipe_deleted_once(conn);
         if version < SCHEMA_VERSION {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)
@@ -954,26 +1000,38 @@ impl Database {
 
     fn ensure_fts_populated(&self) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM items_fts", [], |row| row.get(0))
-            .unwrap_or(0);
-        if count > 0 {
-            return Ok(());
+        let empty: bool = conn
+            .query_row("SELECT NOT EXISTS (SELECT 1 FROM items_fts)", [], |row| row.get(0))
+            .unwrap_or(true);
+        if empty {
+            Self::fill_index(&conn)?;
         }
-        let items: Vec<(i64, String, String, String)> = conn
-            .prepare("SELECT id, content_type, content, preview FROM items")
-            .map_err(|e| e.to_string())?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
-            .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
-        // One transaction instead of one fsync per row.
-        let _ = conn.execute_batch("BEGIN");
-        for (id, ctype, content, preview) in items {
-            let _ = Self::fts_upsert_conn(&conn, id, &ctype, &content, &preview);
-        }
-        let _ = conn.execute_batch("COMMIT");
         Ok(())
+    }
+
+    /// Put every clip in the (empty) search index.
+    fn fill_index(conn: &Connection) -> Result<(), String> {
+        // One transaction instead of one fsync per row.
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id, content_type, content, preview FROM items
+                     WHERE content_type NOT IN ('image', 'screenshot')",
+                )
+                .map_err(|e| e.to_string())?;
+            let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+            while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                let clip = (|| -> rusqlite::Result<(i64, String, String, String)> {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })();
+                // one unreadable clip must not keep the rest out of the search
+                if let Ok((id, kind, content, preview)) = clip {
+                    let _ = Self::fts_upsert_conn(&tx, id, &kind, &content, &preview);
+                }
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())
     }
 
     /// Turn free text into a safe FTS5 prefix query (`foo* bar*`).
@@ -1476,25 +1534,74 @@ impl Database {
 
     /// Drop oldest unpinned items until count fits `max_history`. Pins are never removed.
     pub fn prune_unpinned_to_limit(&self, max_history: u32) -> Result<u32, String> {
-        let limit = clamp_max_history(max_history) as i64;
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let deleted = conn
-            .execute(
-                "DELETE FROM items WHERE id IN (
-                    SELECT id FROM items WHERE is_pinned = 0
-                    ORDER BY created_at DESC
-                    LIMIT -1 OFFSET ?1
-                )",
-                params![limit],
-            )
-            .map_err(|e| e.to_string())? as u32;
-        if deleted > 0 {
-            let _ = conn.execute(
-                "DELETE FROM items_fts WHERE rowid NOT IN (SELECT id FROM items)",
-                [],
-            );
+        let removed = Self::remove_oldest(&conn, clamp_max_history(max_history) as i64)?;
+        Self::give_space_back(&conn);
+        Ok(removed as u32)
+    }
+
+    /// Remove the oldest unpinned clips, so that `keep` of them are left.
+    fn remove_oldest(conn: &Connection, keep: i64) -> Result<i64, String> {
+        let failed = |e: rusqlite::Error| e.to_string();
+        let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).map_err(failed);
+        let over = count("SELECT COUNT(*) FROM items WHERE is_pinned = 0")? - keep;
+        if over <= 0 {
+            return Ok(0);
         }
-        Ok(deleted)
+        // Taking many clips out of the search index one by one is far slower than making it anew.
+        // Should that be cut short, the next start does it.
+        let anew = over > 1000 && over > count("SELECT COUNT(*) FROM items")? - over;
+        if anew {
+            conn.execute_batch("DROP TABLE items_fts;").map_err(failed)?;
+            conn.execute_batch(SEARCH_INDEX).map_err(failed)?;
+        }
+        // In parts: what is deleted is overwritten, and for thousands of pictures at once that
+        // would first fill the log with as much again.
+        let mut left = over;
+        while left > 0 {
+            let tx = conn.unchecked_transaction().map_err(failed)?;
+            let ids: Vec<i64> = tx
+                .prepare_cached(
+                    "DELETE FROM items WHERE id IN (
+                        SELECT id FROM items WHERE is_pinned = 0 ORDER BY created_at LIMIT ?1
+                     ) RETURNING id",
+                )
+                .and_then(|mut stmt| stmt.query_map([left.min(100)], |r| r.get(0))?.collect())
+                .map_err(failed)?;
+            if !anew {
+                for id in &ids {
+                    Self::fts_delete_conn(&tx, *id)?;
+                }
+            }
+            tx.commit().map_err(failed)?;
+            if ids.is_empty() {
+                break;
+            }
+            left -= ids.len() as i64;
+        }
+        if anew {
+            Self::fill_index(conn)?;
+        }
+        Ok(over - left)
+    }
+
+    /// The file never shrinks by itself. Worth writing it anew when it is mostly empty.
+    fn give_space_back(conn: &Connection) {
+        const WORTH_IT: i64 = 32 * 1024 * 1024;
+        let mostly_empty: bool = conn
+            .query_row(
+                "SELECT freelist_count * 2 > page_count AND freelist_count * page_size > ?1
+                 FROM pragma_freelist_count(), pragma_page_count(), pragma_page_size()",
+                [WORTH_IT],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if mostly_empty {
+            if let Err(e) = conn.execute_batch("VACUUM;") {
+                eprintln!("the library keeps its size for now: {e}");
+            }
+            Self::wipe_log_conn(conn);
+        }
     }
 
     pub fn insert(
@@ -1524,7 +1631,7 @@ impl Database {
             conn.query_row(
                 "SELECT id FROM (SELECT id, content_type, content FROM items ORDER BY id DESC LIMIT 8)
                  WHERE content_type = ?1 AND content = ?2",
-                params![content_type, content],
+                params![content_type, to_store(content_type, content)],
                 |row| row.get(0),
             )
             .map_err(|e| e.to_string())?
@@ -1570,6 +1677,7 @@ impl Database {
             .map(clamp_max_history)
             .unwrap_or_else(default_max_history) as i64;
 
+        let stored = to_store(content_type, content);
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
 
         // Compare inside SQLite so the recent rows (often multi-MB base64 images)
@@ -1580,7 +1688,7 @@ impl Database {
                     SELECT 1 FROM (SELECT content_type, content FROM items ORDER BY id DESC LIMIT 8)
                     WHERE content_type = ?1 AND octet_length(content) = octet_length(?2) AND content = ?2
                 )",
-                params![content_type, content],
+                params![content_type, stored],
                 |row| row.get(0),
             )
             .map_err(|e| e.to_string())?;
@@ -1596,7 +1704,7 @@ impl Database {
              VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?7)",
             params![
                 content_type,
-                content,
+                stored,
                 preview,
                 created_at_str,
                 meta.source_app,
@@ -1609,25 +1717,9 @@ impl Database {
         let id = conn.last_insert_rowid();
         let _ = Self::fts_upsert_conn(&conn, id, content_type, content, preview);
 
-        match conn.execute(
-            "DELETE FROM items WHERE id IN (
-                SELECT id FROM items WHERE is_pinned = 0
-                ORDER BY created_at DESC
-                LIMIT -1 OFFSET ?1
-            )",
-            params![max_history],
-        ) {
-            // Row is already inserted — don't fail the whole write or the UI never sees it.
-            Err(e) => eprintln!("history trim skipped: {e}"),
-            Ok(0) => {}
-            Ok(_) => {
-                // Drop FTS rows for items trimmed out of the main table (only when
-                // something was actually trimmed — this is a full scan).
-                let _ = conn.execute(
-                    "DELETE FROM items_fts WHERE rowid NOT IN (SELECT id FROM items)",
-                    [],
-                );
-            }
+        // Row is already inserted — don't fail the whole write or the UI never sees it.
+        if let Err(e) = Self::remove_oldest(&conn, max_history) {
+            eprintln!("history trim skipped: {e}");
         }
 
         Ok(ClipboardItem {
@@ -1682,7 +1774,7 @@ impl Database {
                 "UPDATE items SET content = ?1, preview = ?2,
                     width = COALESCE(?4, width), height = COALESCE(?5, height)
                  WHERE id = ?3 AND content_type IN ('image', 'screenshot')",
-                params![content, preview, id, width, height],
+                params![to_store("image", content), preview, id, width, height],
             )
             .map_err(|e| e.to_string());
         // The old picture may show what the edit hides
@@ -1700,6 +1792,17 @@ impl Database {
         category: Option<&str>,
         query: Option<&str>,
         limit: i64,
+    ) -> Result<Vec<ClipboardItem>, String> {
+        self.list_after(category, query, limit, None)
+    }
+
+    /// The part of the list that comes after a clip, which need not exist any more.
+    pub fn list_after(
+        &self,
+        category: Option<&str>,
+        query: Option<&str>,
+        limit: i64,
+        after: Option<&Place>,
     ) -> Result<Vec<ClipboardItem>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         // Omit full image blobs from list payloads — preview holds a tiny thumbnail.
@@ -1751,7 +1854,19 @@ impl Database {
             }
         }
 
-        sql.push_str(" ORDER BY is_pinned DESC, created_at DESC LIMIT ?");
+        if let Some(Place { is_pinned, created_at, id }) = after {
+            sql.push_str(
+                " AND (is_pinned, created_at) <= (?, ?)
+                  AND NOT (is_pinned = ? AND created_at = ? AND id <= ?)",
+            );
+            for _ in 0..2 {
+                binds.push(Box::new(*is_pinned));
+                binds.push(Box::new(created_at.clone()));
+            }
+            binds.push(Box::new(*id));
+        }
+
+        sql.push_str(" ORDER BY is_pinned DESC, created_at DESC, id LIMIT ?");
         binds.push(Box::new(limit));
 
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
@@ -1767,6 +1882,18 @@ impl Database {
             items.push(row.map_err(|e| e.to_string())?);
         }
         Ok(items)
+    }
+
+    /// How much disk space the library takes, in bytes.
+    pub fn size(&self) -> Result<u64, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|bytes| bytes.max(0) as u64)
+        .map_err(|e| e.to_string())
     }
 
     // wiring up the sqlite search command to filter history in real-time as the user types
@@ -1955,7 +2082,7 @@ impl Database {
             .map_err(|e| e.to_string())?;
         }
         let (kind, preview, content): (String, String, String) = tx
-            .query_row("SELECT content_type, preview, content FROM items WHERE id = ?1", [id], |r| {
+            .query_row("SELECT content_type, preview, iif(typeof(content) = 'blob', '', content) FROM items WHERE id = ?1", [id], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .map_err(|e| e.to_string())?;
@@ -2116,24 +2243,8 @@ impl Database {
 
     pub fn clear_unpinned(&self) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        // Batch deletes so a vault full of large images doesn't lock the DB in one huge statement.
-        loop {
-            let deleted = conn
-                .execute(
-                    "DELETE FROM items WHERE id IN (
-                        SELECT id FROM items WHERE is_pinned = 0 LIMIT 100
-                    )",
-                    [],
-                )
-                .map_err(|e| e.to_string())?;
-            if deleted == 0 {
-                break;
-            }
-        }
-        let _ = conn.execute(
-            "DELETE FROM items_fts WHERE rowid NOT IN (SELECT id FROM items)",
-            [],
-        );
+        Self::remove_oldest(&conn, 0)?;
+        Self::give_space_back(&conn);
         Self::wipe_log_conn(&conn);
         drop(conn);
         *self.deleted.lock().map_err(|e| e.to_string())? = None;
@@ -2182,6 +2293,240 @@ mod tests {
         let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
         let rows = stmt.query_map(binds, |r| r.get::<_, String>(3)).unwrap();
         rows.map(|r| r.unwrap()).collect::<Vec<_>>().join("; ")
+    }
+
+    fn data_url(kind: &str, bytes: &[u8]) -> String {
+        format!("data:image/{kind};base64,{}", B64.encode(bytes))
+    }
+
+    /// Starts like a real PNG, which is all the library looks at.
+    fn png(seed: u8) -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend((0..3000u32).map(|i| (i * 7 + u32::from(seed)) as u8));
+        bytes
+    }
+
+    fn stored_as(db: &Database, id: i64) -> (String, i64) {
+        let conn = db.conn.lock().unwrap();
+        conn.query_row("SELECT typeof(content), octet_length(content) FROM items WHERE id = ?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_picture_is_stored_as_it_is_and_comes_back_unchanged() {
+        let db = Database::open(temp_db("raw-picture")).unwrap();
+        let jpeg = [&[0xff, 0xd8, 0xff][..], &png(1)].concat();
+        for (kind, bytes) in [("png", png(1)), ("jpeg", jpeg)] {
+            let url = data_url(kind, &bytes);
+            let id = db.insert("screenshot", &url, "small").unwrap().id;
+            assert_eq!(stored_as(&db, id), ("blob".into(), bytes.len() as i64));
+            assert_eq!(db.get(id).unwrap().unwrap().content, url);
+        }
+        let edited = data_url("png", &png(2));
+        let id = db.list(None, None, 1).unwrap()[0].id;
+        assert_eq!(db.update_image_content(id, &edited, "small", None, None).unwrap().content, edited);
+        assert_eq!(stored_as(&db, id).0, "blob");
+    }
+
+    #[test]
+    fn a_picture_that_is_not_what_it_says_is_kept_word_for_word() {
+        let db = Database::open(temp_db("odd-picture")).unwrap();
+        for odd in [data_url("jpeg", &png(1)), "data:image/png;base64,%%%".into(), "AAAA".into()] {
+            let id = db.insert("image", &odd, "small").unwrap().id;
+            assert_eq!(db.get(id).unwrap().unwrap().content, odd);
+        }
+        // text that happens to be a picture stays text
+        let text = data_url("png", &png(1));
+        let id = db.insert("text", &text, "small").unwrap().id;
+        assert_eq!(stored_as(&db, id).0, "text");
+    }
+
+    #[test]
+    fn a_picture_from_an_older_version_still_opens() {
+        let db = Database::open(temp_db("old-picture")).unwrap();
+        let url = data_url("png", &png(1));
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO items (id, content_type, preview, created_at, content) VALUES (7, 'image', 'p', '2026', ?1)",
+                [&url],
+            )
+            .unwrap();
+        assert_eq!(db.get(7).unwrap().unwrap().content, url);
+    }
+
+    #[test]
+    fn the_same_picture_twice_is_one_clip_and_a_deleted_one_can_come_back() {
+        let db = Database::open(temp_db("same-picture")).unwrap();
+        let url = data_url("png", &png(1));
+        let id = db.insert("image", &url, "small").unwrap().id;
+        assert_eq!(db.insert("image", &url, "small").unwrap_err(), "duplicate");
+        assert_eq!(db.insert_or_reuse("image", &url, "small", &ItemMeta::default()).unwrap().id, id);
+        db.delete_with_undo(id).unwrap();
+        assert!(db.undo_delete(id).unwrap());
+        assert_eq!(db.get(id).unwrap().unwrap().content, url);
+    }
+
+    /// `count` small unpinned clips, oldest first, made without going through `insert`.
+    fn fill(db: &Database, count: i64) {
+        let conn = db.conn.lock().unwrap();
+        conn.execute_batch("BEGIN").unwrap();
+        for i in 1..=count {
+            let text = format!("made up clip number{i} about apples and pears");
+            let made = format!("2026-{:02}-{:02}T{:02}:{:02}:{:02}", 1 + i / 2_419_200, 1 + i / 86_400 % 28, i / 3600 % 24, i / 60 % 60, i % 60);
+            conn.prepare_cached(
+                "INSERT INTO items (id, content_type, preview, created_at, content) VALUES (?1, 'text', ?2, ?3, ?2)",
+            )
+            .unwrap()
+            .execute(params![i, text, made])
+            .unwrap();
+            Database::fts_upsert_conn(&conn, i, "text", &text, &text).unwrap();
+        }
+        conn.execute_batch("COMMIT").unwrap();
+    }
+
+    fn keep(db: &Database, max_history: u32) {
+        let mut settings = db.get_settings().unwrap();
+        settings.max_history = max_history;
+        db.save_settings(&settings).unwrap();
+    }
+
+    #[test]
+    fn far_more_than_a_thousand_clips_can_be_kept() {
+        let db = Database::open(temp_db("many")).unwrap();
+        keep(&db, 100_000);
+        assert_eq!(db.get_settings().unwrap().max_history, 100_000);
+        fill(&db, 3000);
+        db.insert("text", "one more", "one more").unwrap();
+        assert_eq!(db.list(None, None, 10_000).unwrap().len(), 3001);
+    }
+
+    #[test]
+    fn a_clip_over_the_limit_leaves_the_search_too() {
+        let db = Database::open(temp_db("trim")).unwrap();
+        keep(&db, 50);
+        fill(&db, 50);
+        db.toggle_pin(1).unwrap();
+        for text in ["newest", "newer still"] {
+            db.insert("text", text, text).unwrap();
+        }
+        let indexed = |db: &Database| -> Vec<i64> {
+            let conn = db.conn.lock().unwrap();
+            let mut stmt = conn.prepare("SELECT rowid FROM items_fts ORDER BY rowid").unwrap();
+            let ids = stmt.query_map([], |r| r.get(0)).unwrap();
+            ids.map(Result::unwrap).collect()
+        };
+        // 1 is pinned, 2 was the oldest that is not
+        assert_eq!(indexed(&db), [1].into_iter().chain(3..=52).collect::<Vec<_>>());
+        fill_again(&db);
+        assert_eq!(db.prune_unpinned_to_limit(50).unwrap(), 30);
+        assert_eq!(indexed(&db).len(), 51);
+    }
+
+    #[test]
+    fn search_still_works_after_most_clips_were_removed() {
+        let db = Database::open(temp_db("trim-most")).unwrap();
+        fill(&db, 3000);
+        db.toggle_pin(7).unwrap();
+        assert_eq!(db.prune_unpinned_to_limit(50).unwrap(), 2949);
+        let found = |word: &str| db.search_clipboard(word, 5).unwrap().len();
+        assert_eq!((found("number7"), found("number3000"), found("number2000")), (1, 1, 0));
+        let conn = db.conn.lock().unwrap();
+        let wipes: i64 = conn.query_row("SELECT v FROM items_fts_config WHERE k = 'secure-delete'", [], |r| r.get(0)).unwrap();
+        assert_eq!(wipes, 1, "what is deleted later must be overwritten in the new index too");
+    }
+
+    fn fill_again(db: &Database) {
+        keep(db, 100);
+        for i in 0..30 {
+            let text = format!("again {i}");
+            db.insert("text", &text, &text).unwrap();
+        }
+    }
+
+    fn place(db: &Database, id: i64) -> Place {
+        let clip = db.get(id).unwrap().unwrap();
+        Place { is_pinned: clip.is_pinned, created_at: clip.created_at, id }
+    }
+
+    #[test]
+    fn a_long_list_can_be_read_page_by_page() {
+        let db = Database::open(temp_db("pages")).unwrap();
+        fill(&db, 25);
+        for id in [3, 9] {
+            db.toggle_pin(id).unwrap();
+        }
+        // three clips from the same moment, across the end of a page
+        db.conn.lock().unwrap().execute("UPDATE items SET created_at = '2026-01-01T00:00:17' WHERE id IN (16, 18)", []).unwrap();
+        let all: Vec<i64> = db.list(None, None, 100).unwrap().iter().map(|i| i.id).collect();
+        let mut paged: Vec<i64> = Vec::new();
+        loop {
+            let page = db.list_after(None, None, 5, paged.last().map(|id| place(&db, *id)).as_ref()).unwrap();
+            if page.is_empty() {
+                break;
+            }
+            paged.extend(page.iter().map(|i| i.id));
+            assert!(paged.len() <= 25);
+        }
+        assert_eq!(paged, all);
+        let last = place(&db, all[20]);
+        db.delete(all[20]).unwrap(); // its place in the list stays
+        let apples = db.list_after(None, Some("apples"), 100, Some(&last)).unwrap();
+        assert!(!plan(&db, "SELECT id FROM items WHERE (is_pinned, created_at) <= (0, '2026') ORDER BY is_pinned DESC, created_at DESC, id", []).contains("TEMP"));
+        assert_eq!(apples.iter().map(|i| i.id).collect::<Vec<_>>(), all[21..]);
+    }
+
+    #[test]
+    fn clearing_a_big_library_gives_the_space_back() {
+        let path = temp_db("shrink");
+        let db = Database::open(path.clone()).unwrap();
+        let big = "x".repeat(1_000_000);
+        for i in 0..100 {
+            db.insert("text", &format!("{i}{big}"), "big").unwrap();
+        }
+        assert!(db.size().unwrap() > 90_000_000);
+        db.clear_unpinned().unwrap();
+        assert!(db.size().unwrap() < 5_000_000, "{}", db.size().unwrap());
+        assert!(std::fs::metadata(&path).unwrap().len() < 5_000_000);
+    }
+
+    /// Not a check: prints how long a copy takes when the history is full. Run with
+    /// `cargo test --lib full_history_speed -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn full_history_speed() {
+        let db = Database::open(temp_db("full-speed")).unwrap();
+        let time = |what: &str, f: &mut dyn FnMut()| {
+            let mut ms: Vec<f64> = (0..20)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    f();
+                    start.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            ms.sort_by(f64::total_cmp);
+            println!("ms] {what:28} median {:7.1} worst {:7.1}", ms[10], ms[19]);
+        };
+        fill(&db, 100_000);
+        keep(&db, 100_000);
+        let mut n = 0;
+        time("copy at 100,000", &mut || {
+            n += 1;
+            let text = format!("copied {n}");
+            db.insert("text", &text, &text).unwrap();
+        });
+        time("first page", &mut || assert_eq!(db.list(None, None, 200).unwrap().len(), 200));
+        time("first 20,000", &mut || assert_eq!(db.list(None, None, 20_000).unwrap().len(), 20_000));
+        time("page after 20,000", &mut || {
+            assert_eq!(db.list_after(None, None, 200, Some(&place(&db, 80_000))).unwrap().len(), 200)
+        });
+        time("counts", &mut || assert!(!db.category_counts().unwrap().is_empty()));
+        let start = std::time::Instant::now();
+        let removed = db.prune_unpinned_to_limit(50).unwrap();
+        println!("ms] limit to 50: {removed} removed in {:.0}", start.elapsed().as_secs_f64() * 1000.0);
     }
 
     /// Not a check: prints how long searches take with 100,000 clips. Run with

@@ -102,7 +102,13 @@
   - Checks: 195 Rust tests, 5 of 5 full runs at below-normal priority. At idle priority the tests that measure time can fail when the PC is busy (1 run in 4)
   - **Blocked:** neither screen here supports HDR (Windows says so, 2026-12-29). Needs someone with an HDR screen. Until then do not advertise HDR, and list it as untested in the release notes
   - **To do with HDR on:** run that test; see what `ddagrab` gives in 8-bit, then decide how replay should convert. Replay and the GDI fallback are unchanged. Turning HDR on during a recording is not picked up
-  - **Next:** the rest of the medium, low and performance tables in `docs/v2/AUDIT.md`: B16 (history limit), C19/C20/C22 (recording), F24 (error screen)
+- [x] History limit (B16): 50 to 100,000 clips (`HistoryLimit.tsx`, Settings > Storage & cleanup, which also shows the size on disk). New libraries keep 1,000; a saved limit is left alone
+  - New pictures are stored as their own bytes instead of text, a quarter smaller (`to_store`/`from_store` in `db.rs`, schema 2). Older pictures are not rewritten and still open. SnipClip 1.8.1 cannot open pictures that V2 saved: say so in the release notes
+  - Scrolling loads the next 200 clips (`list_after`) instead of everything again
+  - Lowering the limit a lot, or clearing, gives the disk space back
+  - 100,000 small made-up text clips, test build, idle priority (`full_history_speed`): copy with a full history 55 to 12 ms, limit from 100,000 to 50 29.7 to 2.3 s, first page 0.5 ms, counts 14 ms. Not measured with thousands of real pictures
+  - 204 Rust tests (3 of 3 full runs), 90 interface checks. Not tried in the real app
+  - **Next:** the rest of the medium, low and performance tables in `docs/v2/AUDIT.md`: C19/C20/C22 (recording), F24 (error screen)
 - [x] Search (`db.rs`): the popup walks `idx_items_best` instead of sorting every match. Library search ignores case in all languages (`has`, not LIKE) and no longer matches inside picture data. 174 Rust tests. Speed: `docs/v2/BENCHMARKS.md`
 
 Known limits of step 1: folders under `backups` are never deleted automatically, and restoring an encrypted backup through the UI is covered by backend tests only.

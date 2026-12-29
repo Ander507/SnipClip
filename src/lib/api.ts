@@ -12,12 +12,14 @@ export function markTruncated(item: ClipboardItem): ClipboardItem {
 export function listItems(
   category?: string,
   query?: string,
-  limit = 200
+  limit = 200,
+  after: Pick<ClipboardItem, "isPinned" | "createdAt" | "id"> | null = null
 ): Promise<ClipboardItem[]> {
   return invoke<ClipboardItem[]>("list_items", {
     category: category === "all" ? null : category,
     query: query || null,
     limit,
+    after: after && { isPinned: after.isPinned, createdAt: after.createdAt, id: after.id },
   }).then((items) => (Array.isArray(items) ? items.map(markTruncated) : items));
 }
 
@@ -339,6 +341,11 @@ export function toggleClipboardPaused(): Promise<boolean> {
 
 export function getRunningApps(): Promise<string[]> {
   return invoke("get_running_apps");
+}
+
+/** Bytes on disk, without recordings. */
+export function librarySize(): Promise<number> {
+  return invoke("library_size");
 }
 
 export function getCategoryCounts(): Promise<Record<string, number>> {

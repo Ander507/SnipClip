@@ -155,7 +155,7 @@ If audio capture, screen capture or the final merge fails, the app deletes every
 
 The full list is in the linked reports. These matter most for the V2 design:
 
-- **History stops at 1,000 items** and images are stored as text inside the main table (B16).
+- **History stops at 1,000 items** and images are stored as text inside the main table (B16). **Fixed:** up to 100,000, new pictures are stored as bytes.
 - **Fixed on `v2`** for the library file itself; backups keep the clips they were made with. **Deleted clips can be recovered** from the database file (B19), and a deleted item returns if the app quits within 5 seconds (F10).
 - **No database version number and no backup before migrations** (B20). Fixed on `v2`.
 - **Screenshots and recordings are stored twice** (B13), and repeating an identical screenshot fails (B14). Fixed on `v2`.

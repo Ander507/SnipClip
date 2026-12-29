@@ -222,6 +222,8 @@ function App() {
   const listKeyRef = useRef("");
   const limitRef = useRef(PAGE_SIZE);
   const hasMoreRef = useRef(false);
+  // The last clip the library handed over, which may be deleted by now
+  const lastLoadedRef = useRef<ClipboardItem | null>(null);
   const refresh = useCallback(async () => {
     const seq = ++refreshSeqRef.current;
     const listKey = `${category}\n${debouncedQuery}`;
@@ -235,6 +237,7 @@ function App() {
       const raw = await listItems(category, debouncedQuery, limit);
       if (seq !== refreshSeqRef.current) return;
       hasMoreRef.current = (raw?.length ?? 0) >= limit;
+      lastLoadedRef.current = raw?.[raw.length - 1] ?? null;
       const data = (raw ?? []).filter((i) => !deletedRef.current.has(i.id));
       setItems(Array.isArray(data) ? data : []);
       // A new search starts on its top hit, so "type, Enter" copies what you see first
@@ -257,8 +260,24 @@ function App() {
 
   const loadMore = useCallback(() => {
     if (!hasMoreRef.current) return;
-    limitRef.current += PAGE_SIZE;
-    void refreshRef.current();
+    hasMoreRef.current = false;
+    const seq = ++refreshSeqRef.current;
+    const [tab, search] = [categoryRef.current, debouncedQueryRef.current];
+    void listItems(tab, search, PAGE_SIZE, lastLoadedRef.current)
+      .then((page) => {
+        if (seq !== refreshSeqRef.current) return;
+        limitRef.current += PAGE_SIZE;
+        hasMoreRef.current = page.length >= PAGE_SIZE;
+        lastLoadedRef.current = page[page.length - 1] ?? lastLoadedRef.current;
+        setItems((prev) => {
+          const have = new Set(prev.map((i) => i.id));
+          return [...prev, ...page.filter((i) => !have.has(i.id) && !deletedRef.current.has(i.id))];
+        });
+      })
+      .catch((err) => {
+        console.error(err);
+        if (seq === refreshSeqRef.current) hasMoreRef.current = true; // scrolling tries again
+      });
   }, []);
 
   const refreshCounts = useCallback(async () => {
@@ -768,7 +787,7 @@ function App() {
       const cap = event.payload?.maxHistory;
       if (n > 0) {
         setStatus(
-          `Trimmed ${n} unpinned item${n === 1 ? "" : "s"}${cap ? ` (cap ${cap})` : ""}`,
+          `Removed the ${n === 1 ? "oldest clip" : `${n.toLocaleString()} oldest clips`}${cap ? ` to keep ${cap.toLocaleString()}` : ""}`,
           2800
         );
         void refreshRef.current();
