@@ -45,6 +45,8 @@ const KEEP_MARGIN: u64 = 4;
 const ROTATE_AFTER: Duration = Duration::from_secs(6 * 60 * 60);
 /// A run counts as working once it lasted this long; broken ones exit sooner.
 const PROVEN_AFTER: Duration = Duration::from_secs(2);
+/// With less free disk space than this, replay pauses.
+const LOW_DISK: u64 = 1 << 30;
 /// How soon, and at most how rarely, the slow capture method looks for the fast one.
 const RETRY_FAST_FIRST: Duration = Duration::from_secs(30);
 const RETRY_FAST_MAX: Duration = Duration::from_secs(10 * 60);
@@ -77,6 +79,13 @@ impl ReplayConfig {
             "high" => 30,
             _ => 16,
         }
+    }
+
+    /// Free space to wait for after a pause: the whole buffer has to fit above `LOW_DISK`,
+    /// or replay would fill the disk and pause again.
+    fn enough_disk(&self) -> u64 {
+        let buffer = u64::from(self.bitrate_mbps()) * 125_000 * u64::from(self.seconds);
+        LOW_DISK + buffer * 5 / 4 + (256 << 20)
     }
 
     fn target_height(&self) -> Option<u32> {
@@ -280,7 +289,8 @@ fn start(config: ReplayConfig) -> Replay {
                     }
                 };
                 let probe = |sources: &[Source]| probe_pipeline(&ffmpeg, &config, sources, &shared.stop);
-                supervise(&ffmpeg, &config, &dir, &shared, probe, clocks, RETRY_FAST_FIRST)
+                let free = || free_bytes(&dir);
+                supervise(&ffmpeg, &config, &dir, &shared, probe, clocks, free, RETRY_FAST_FIRST)
             })
             .ok()
     };
@@ -360,6 +370,33 @@ fn awake_us() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_micros() as u64
 }
 
+/// Free space on the disk `dir` is on, or `None` if that can't be told.
+#[cfg(windows)]
+fn free_bytes(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(dir: *const u16, free: *mut u64, total: *mut u64, all_free: *mut u64) -> i32;
+    }
+    let dir: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut free = 0u64;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(dir.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut())
+    };
+    (ok != 0).then_some(free)
+}
+
+#[cfg(not(windows))]
+fn free_bytes(dir: &Path) -> Option<u64> {
+    let dir = dir.canonicalize().ok()?;
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    disks
+        .iter()
+        .filter(|d| dir.starts_with(d.mount_point()))
+        .max_by_key(|d| d.mount_point().as_os_str().len())
+        .map(|d| d.available_space())
+}
+
 /// Notices when the PC slept or its clock was set. Both timelines of a run follow the system
 /// clock, so a jump would land in the footage as one very long frame. Slow corrections by the
 /// time service are fine: sound and picture follow them together.
@@ -384,6 +421,7 @@ fn supervise(
     shared: &Shared,
     probe: impl Fn(&[Source]) -> Option<Pipeline>,
     clocks: impl Fn() -> Clocks,
+    free: impl Fn() -> Option<u64>,
     retry_fast_first: Duration,
 ) {
     // Probed lazily and again after repeated crashes: a probe that ran while the desktop was
@@ -394,7 +432,31 @@ fn supervise(
     // On the slow capture method: when to look for the fast one again.
     let mut retry_fast = retry_fast_first;
     let mut last_fast_try = Instant::now();
+    let is_low = |limit: u64| free().is_some_and(|bytes| bytes < limit);
+    let mut paused = false;
     while !shared.stop.load(Ordering::SeqCst) {
+        // Also here, because runs that end quickly never get to it
+        janitor(dir, config.seconds as u64 + KEEP_MARGIN, shared);
+        if is_low(if paused { config.enough_disk() } else { LOW_DISK }) {
+            if !paused {
+                paused = true;
+                set_status(shared, |s| {
+                    s.running = false;
+                    s.error = Some("The disk is almost full. Replay starts again when there is room".into());
+                });
+            }
+            if !shared.footage_is_recent() {
+                let _gate = shared.gate.lock();
+                if !shared.saving.load(Ordering::SeqCst) {
+                    clear_segments(dir);
+                }
+            }
+            if sleep_unless_stopped(&shared.stop, Duration::from_secs(1)) {
+                break;
+            }
+            continue;
+        }
+        paused = false;
         let pipeline = match chosen.clone() {
             Some(p) => p,
             None => match probe(&[Source::DdaGrab, Source::GdiGrab]) {
@@ -479,6 +541,9 @@ fn supervise(
             if last_janitor.elapsed() >= Duration::from_secs(2) {
                 last_janitor = Instant::now();
                 janitor(dir, config.seconds as u64 + KEEP_MARGIN, shared);
+                if is_low(LOW_DISK) {
+                    break RunExit::DiskFull;
+                }
             }
             // The fast method can be missing for a moment only (lock screen, UAC prompt,
             // exclusive fullscreen), so a healthy run on the slow one keeps looking for it.
@@ -520,6 +585,8 @@ fn supervise(
                 failures = 0;
                 continue;
             }
+            // Handled at the top of the loop
+            RunExit::DiskFull => continue,
             RunExit::Died => {}
         }
         // ffmpeg died on its own (lost the duplication output on a mode switch, GPU reset…)
@@ -547,6 +614,7 @@ fn supervise(
 enum RunExit {
     Stopped,
     Died,
+    DiskFull,
     Rotate,
     /// The PC slept or its clock was set.
     ClockJumped,
@@ -1210,6 +1278,7 @@ fn write_clip(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicU64;
 
     #[test]
     fn segment_names_roundtrip() {
@@ -1373,6 +1442,8 @@ mod tests {
         dir: PathBuf,
         config: ReplayConfig,
         shared: Arc<Shared>,
+        /// Free disk space it is told about.
+        free: Arc<AtomicU64>,
         thread: Option<JoinHandle<()>>,
         /// One at a time: they run in real time, and so do the recording tests beside them.
         _turn: parking_lot::MutexGuard<'static, ()>,
@@ -1401,14 +1472,16 @@ mod tests {
                 audio: false,
             };
             let shared = Arc::new(Shared::new(&config));
+            let free = Arc::new(AtomicU64::new(u64::MAX));
             let thread = {
-                let (dir, config, shared) = (dir.clone(), config.clone(), shared.clone());
+                let (dir, config, shared, free) = (dir.clone(), config.clone(), shared.clone(), free.clone());
                 thread::spawn(move || {
                     let ffmpeg = Path::new("ffmpeg");
-                    supervise(ffmpeg, &config, &dir, &shared, probe, clocks, Duration::from_secs(7))
+                    let free = || Some(free.load(Ordering::SeqCst));
+                    supervise(ffmpeg, &config, &dir, &shared, probe, clocks, free, Duration::from_secs(7))
                 })
             };
-            Rig { dir, config, shared, thread: Some(thread), _turn: turn }
+            Rig { dir, config, shared, free, thread: Some(thread), _turn: turn }
         }
 
         fn wait(&self, what: &str, done: impl Fn(&Self) -> bool) {
@@ -1454,6 +1527,48 @@ mod tests {
         let (_, seconds) = rig.save();
         // All of the first run but its last, cut off piece, and at least two of the second
         assert!(seconds > restart as f64 + 0.5, "{seconds}, restarted after {restart}");
+    }
+
+    #[test]
+    fn a_nearly_full_disk_pauses_it_until_there_is_room_again() {
+        let rig = Rig::start("disk", 6, |_| Some(fake("320x180", 60)), clocks);
+        rig.wait("footage", |r| r.run_has(0, 3));
+        rig.free.store(LOW_DISK - 1, Ordering::SeqCst);
+        rig.wait("the pause", |r| !r.shared.status.lock().running);
+        let why = rig.shared.status.lock().error.clone().unwrap_or_default();
+        assert!(why.contains("disk"), "{why}");
+        // What it already has can be saved, and goes away once it is too old to be
+        assert!(rig.save().0.seconds >= 2);
+        rig.wait("the space back", |r| list_segments(&r.dir).is_empty());
+        // Just over the limit is not enough, it would stop again right away
+        rig.free.store(LOW_DISK + 1, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(1500));
+        assert!(!rig.shared.status.lock().running);
+        rig.free.store(u64::MAX, Ordering::SeqCst);
+        rig.wait("the new start", |r| r.shared.status.lock().running);
+        assert_eq!(rig.shared.status.lock().error, None);
+    }
+
+    #[test]
+    fn old_footage_is_deleted_also_when_capture_keeps_failing() {
+        let filled = AtomicBool::new(false);
+        let probe = move |_: &[Source]| {
+            let dir = std::env::temp_dir().join(format!("snipclip-replay-test-failing-{}", std::process::id()));
+            if !filled.swap(true, Ordering::SeqCst) {
+                (0..60).for_each(|i| fs::write(dir.join(segment_name(i)), "x").unwrap());
+            }
+            None
+        };
+        let rig = Rig::start("failing", 6, probe, clocks);
+        rig.wait("60 seconds of footage", |r| list_segments(&r.dir).len() == 60);
+        rig.wait("only the newest", |r| list_segments(&r.dir).len() as u64 <= 6 + KEEP_MARGIN + 1);
+    }
+
+    #[test]
+    fn free_space_is_read_from_the_disk() {
+        let free = free_bytes(&std::env::temp_dir()).unwrap();
+        assert!(free > 1 << 20, "{free}");
+        assert_eq!(free_bytes(Path::new("Z:/no/such/place")), None);
     }
 
     #[test]
