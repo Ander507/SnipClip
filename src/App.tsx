@@ -174,9 +174,20 @@ function App() {
   // What the first picture of the window needs
   const [listed, setListed] = useState(false);
   const [lockKnown, setLockKnown] = useState(false);
-  const drawn = lockKnown && (listed || vaultLocked);
+  const [counted, setCounted] = useState(false);
+  const drawn = lockKnown && ((listed && counted) || vaultLocked);
   useEffect(() => {
-    if (drawn) void libraryDrawn().catch(console.error);
+    if (!drawn) return;
+    let told = false;
+    const tell = () => {
+      if (told) return;
+      told = true;
+      void libraryDrawn().catch(console.error);
+    };
+    // The second frame starts once the first is painted; without that the window opens on an
+    // older picture. A hidden page may get no frames, hence the time limit.
+    requestAnimationFrame(() => requestAnimationFrame(tell));
+    window.setTimeout(tell, 100);
   }, [drawn]);
   const lockRef = useRef<HTMLFormElement>(null);
   useModal(lockRef, vaultLocked);
@@ -294,6 +305,7 @@ function App() {
     try {
       const fresh = await getCategoryCounts();
       if (seq === countsSeqRef.current) setCounts(fresh);
+      setCounted(true);
     } catch (err) {
       console.error(err);
       loadFailedRef.current = true;
@@ -1585,7 +1597,7 @@ You can restore it from the Recycle Bin.`,
                 />
               )}
               {dockItems.length === 0 ? (
-                renderEmpty()
+                listed && renderEmpty()
               ) : libraryView === "split" ? (
                 <SplitView {...viewProps} density={ui.density} />
               ) : libraryView === "wall" ? (

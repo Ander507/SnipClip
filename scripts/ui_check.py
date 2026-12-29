@@ -65,6 +65,7 @@ FAKE = r"""
     app_status: () => ({ replay: { enabled: true, running: true, bufferedSecs: 60, targetSecs: 60, error: null, encoder: "NVENC" },
       recording: { state: "idle", elapsedMs: 0, format: null }, clipboard: { paused: false } }),
     window_ready: () => options.missed ?? null,
+    library_drawn: () => { window.fake.shownWith = window.painted; },
     vault_status: () => ({ locked: !!options.locked, enabled: !!options.locked }),
     paste_target_info: () => ({ name: "Notepad", title: "Untitled" }),
     paste_item: () => ({ pasted: true, fallbackCopy: false }),
@@ -221,11 +222,16 @@ with sync_playwright() as p:
     # The library stays hidden until it has something to show
     drawn = "fake.calls.filter((c) => c.cmd === 'library_drawn').length"
     page = open_page(slowList=1500)
+    # what the last frame on screen had, which is what a window shows when it opens
+    page.evaluate("""(() => { let next = ""; const frame = () => { window.painted = next; next = document.body.innerText; requestAnimationFrame(frame); }; frame(); })()""")
+    check("library: does not say it is empty while its clips load", page.get_by_text("Your library is empty").count() == 0)
     check("library: not shown while its clips load", page.get_by_text("clip 1", exact=True).count() == 0
           and page.evaluate(drawn) == 0, page.evaluate(drawn))
     page.get_by_text("clip 1", exact=True).first.wait_for()
     page.wait_for_timeout(100)
     check("library: shown once its clips are there", page.evaluate(drawn) == 1, page.evaluate(drawn))
+    first = page.evaluate("fake.shownWith ?? ''")
+    check("library: opens with its clips and their number painted", "clip 1" in first and "700" in first)
     page.close()
     page = open_page(locked=True, slowList=60000)
     page.wait_for_timeout(300)

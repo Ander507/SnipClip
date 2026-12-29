@@ -117,9 +117,14 @@
   - 208 Rust tests, 3 of 3 full runs. Not tried in the real app
 - [x] Error screen (F24, `ErrorScreen.tsx`): a broken library or video editor says so, with Reload and Close. Overlays are put away and load again by themselves, at most every 10 s if they keep breaking. Errors are not written to a file
 - [ ] Startup: the library window is now made first. The area picker and popup were made before it, by Tauri, so it waited for both (`make_always_loaded`). Measured with a debug build, 5 starts: content after 758 ms (v1.8.1: 1195 ms), target 500 ms **not met**. The frame shows after 58 ms but is empty until the content is there. See `BENCHMARKS.md`
-  - The library window now stays hidden until its first clips (or the lock or error screen) are there, at most 3 s (`Page` in `library_window.rs`, `library_drawn`). Also when it is opened again after unloading. **Not tried in the real app**: that nothing empty shows, that it gets the focus, and that a hidden page loads as fast
+  - The library window now stays hidden until its first clips (or the lock or error screen) are there, at most 3 s (`Page` in `library_window.rs`, `library_drawn`). Also when it is opened again after unloading. Tried in the real app (`57f4bf8`, debug build, 21,000 clips with 1,000 real pictures, 270 MB):
+    - Window with content after 702, 720, 725 and 747 ms; 56 ms when only hidden; 633 ms after unloading, back in the same place and size
+    - First page 4.1 ms, search 5.6 ms, scrolling loads more, limit 100,000 to 1,000 in 3.0 s (283 to 14 MB)
+    - **Found:** the first 20 to 70 ms showed "Your library is empty", an older picture of the page. Fixed after that run (it waits for a painted frame, at most 100 ms) and **not yet seen again in the real app**
+    - **Open:** it had the focus in 3 of 6 openings. The test started it from the background, where Windows may refuse that, so this needs a try by hand
+  - The warning for a taken shortcut no longer shows code and is one short line per key
   - Also: the page started in cyan instead of mint before a theme was saved
-  - 209 Rust tests (3 of 3 full runs), 100 interface checks
+  - 210 Rust tests (3 of 3 full runs), 102 interface checks
   - **Next:** one run of the real app: startup time, and everything listed as not tried in the real app. After that: clean-up (F35, F37, npm audit), docs, version 2.0.0, licence
 - [x] Search (`db.rs`): the popup walks `idx_items_best` instead of sorting every match. Library search ignores case in all languages (`has`, not LIKE) and no longer matches inside picture data. 174 Rust tests. Speed: `docs/v2/BENCHMARKS.md`
 
