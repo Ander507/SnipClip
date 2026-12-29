@@ -1,6 +1,8 @@
 import React, { Suspense, lazy } from "react";
 import ReactDOM from "react-dom/client";
 import "./index.css";
+import { invoke } from "@tauri-apps/api/core";
+import { ErrorScreen, type OverlayClose } from "./components/ErrorScreen";
 import { applyCachedTheme } from "./lib/themeSync";
 
 // Every Tauri window loads this same entry, so static imports made the snip overlay and the
@@ -70,25 +72,40 @@ applyCachedTheme({
 // Disable the WebView / Edge right-click menu in the desktop shell
 document.addEventListener("contextmenu", (e) => e.preventDefault());
 
+const overlay: OverlayClose | undefined = isSnipMode
+  ? { command: "close_snipper", args: { restoreMain: false } }
+  : isPopupView
+    ? { command: "close_screenshot_popup" }
+    : isPaletteView
+      ? { command: "hide_command_palette" }
+      : isRecorderView || isReplayToastView
+        ? null
+        : undefined;
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    {/* null fallback keeps the transparent overlay windows from flashing a background */}
-    <Suspense fallback={null}>
-      {isReplayToastView ? (
-        <ReplayToastPage />
-      ) : isPopupView ? (
-        <ScreenshotPopup />
-      ) : isPaletteView ? (
-        <CommandPalette />
-      ) : isRecorderView ? (
-        <RecorderBarPage />
-      ) : isVideoEditorView ? (
-        <VideoEditorPage />
-      ) : isSnipMode ? (
-        <SnipPage />
-      ) : (
-        <App />
-      )}
-    </Suspense>
+    <ErrorScreen
+      overlay={overlay}
+      close={isVideoEditorView ? () => invoke("close_video_editor") : undefined}
+    >
+      {/* null fallback keeps the transparent overlay windows from flashing a background */}
+      <Suspense fallback={null}>
+        {isReplayToastView ? (
+          <ReplayToastPage />
+        ) : isPopupView ? (
+          <ScreenshotPopup />
+        ) : isPaletteView ? (
+          <CommandPalette />
+        ) : isRecorderView ? (
+          <RecorderBarPage />
+        ) : isVideoEditorView ? (
+          <VideoEditorPage />
+        ) : isSnipMode ? (
+          <SnipPage />
+        ) : (
+          <App />
+        )}
+      </Suspense>
+    </ErrorScreen>
   </React.StrictMode>
 );

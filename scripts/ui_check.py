@@ -217,6 +217,42 @@ with sync_playwright() as p:
     check("library: loading stops at the end", page.evaluate("fake.count('list_items')") == before, before)
     page.close()
 
+    # A window that breaks says so, or gets out of the way
+    def broken_window(query, chunk, times=1):
+        page = browser.new_page(viewport={"width": 1000, "height": 700})
+        page.add_init_script("window.fakeOptions = {}")
+        page.add_init_script(FAKE)
+        left = [times]
+        def part(route):
+            left[0] -= 1
+            route.abort() if left[0] >= 0 else route.continue_()
+        page.route(re.compile(f"/assets/{chunk}-[^/]*[.]js"), part)
+        asked = []
+        page.expose_function("fakeAsked", lambda cmd: asked.append(cmd))
+        page.add_init_script("""(() => { const real = window.__TAURI_INTERNALS__.invoke;
+          window.__TAURI_INTERNALS__.invoke = (cmd, ...rest) => { window.fakeAsked(cmd); return real(cmd, ...rest); }; })()""")
+        page.goto(URL + query)
+        page.wait_for_timeout(1200)
+        return page, asked
+
+    page, _ = broken_window("", "App")
+    check("broken library: says what happened", page.get_by_role("alert").count() == 1)
+    page.get_by_role("button", name="Reload").click(timeout=2000)
+    page.wait_for_timeout(1200)
+    check("broken library: Reload brings it back", page.get_by_text("clip 1", exact=True).count() > 0)
+    page.close()
+    page, _ = broken_window("?view=video-editor", "VideoEditorPage")
+    check("broken video editor: says what happened and can be closed",
+          page.get_by_role("alert").count() == 1 and page.get_by_role("button", name="Close").count() == 1)
+    page.close()
+    page, asked = broken_window("?mode=snip", "SnipPage")
+    check("broken area picker: does not stay over the screen", "close_snipper" in asked, asked)
+    check("broken area picker: loads again by itself", page.locator("#root > *").count() > 0 and page.get_by_role("alert").count() == 0)
+    page.close()
+    page, asked = broken_window("?view=palette", "CommandPalettePage", 99)
+    check("broken popup: does not reload over and over", 1 <= asked.count("hide_command_palette") <= 3, asked.count("hide_command_palette"))
+    page.close()
+
     # How many clips to keep
     page = open_page(settings={"maxHistory": 650})
     page.get_by_role("button", name="Settings").first.click()
