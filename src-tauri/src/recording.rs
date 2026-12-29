@@ -417,9 +417,9 @@ pub(crate) fn h264_args(encoder: &str) -> Vec<&'static str> {
 }
 
 /// Correct colours: without the tags players guess, and guess differently per resolution.
-const TO_VIDEO_COLORS: &str = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p";
-const COLOR_TAGS: [&str; 6] = [
-    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+pub(crate) const TO_VIDEO_COLORS: &str = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p";
+pub(crate) const COLOR_TAGS: [&str; 8] = [
+    "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
 ];
 
 /// The graphics card's encoder when it has one that works, so recording a game or a large area

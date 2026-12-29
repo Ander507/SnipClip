@@ -500,7 +500,7 @@ fn supervise(
         {
             let mut formats = shared.formats.lock();
             formats.retain(|(start, _)| *start < start_index && shared.runs.lock().contains(start));
-            formats.push((start_index, format!("{} {}", pipeline.source_label(), pipeline.encoder)));
+            formats.push((start_index, format!("{} {} {}", pipeline.source_label(), pipeline.encoder, pipeline.gpu_frames)));
         }
         let mut watch = ClockWatch(clocks());
         let mut run = match spawn_run(ffmpeg, config, &pipeline, dir, start_index) {
@@ -706,7 +706,7 @@ fn video_input_args(
         if let Some(h) = config.target_height() {
             cpu_chain.push(format!("scale=-2:{h}:flags=fast_bilinear"));
         }
-        cpu_chain.push("format=nv12".to_string());
+        cpu_chain.push(crate::recording::TO_VIDEO_COLORS.to_string());
     }
     let fps = config.fps;
     match pipeline.source {
@@ -802,6 +802,16 @@ fn gdi_region_args(monitor: u32) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn video_output_args(config: &ReplayConfig, pipeline: &Pipeline) -> Vec<String> {
+    let mut args = encoder_args(config, pipeline.encoder);
+    // With the picture still on the graphics card the encoder converts the colours, and
+    // describes them itself
+    if !pipeline.gpu_frames {
+        args.extend(crate::recording::COLOR_TAGS.map(String::from));
+    }
+    args
+}
+
 fn encoder_args(config: &ReplayConfig, encoder: &str) -> Vec<String> {
     let b = config.bitrate_mbps();
     let rate = [
@@ -884,7 +894,7 @@ fn probe_pipeline(
         args.extend(input);
         args.extend(filter);
         args.extend(["-frames:v".into(), "3".into()]);
-        args.extend(encoder_args(config, p.encoder));
+        args.extend(video_output_args(config, &p));
         args.extend(["-f".into(), "null".into(), "-".into()]);
         let mut cmd = ffmpeg_command(ffmpeg);
         cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -923,7 +933,7 @@ fn spawn_run(
     // shift would make the sound lag the picture by exactly that delay.
     args.push("-copyts".into());
     args.extend(filter);
-    args.extend(encoder_args(config, pipeline.encoder));
+    args.extend(video_output_args(config, pipeline));
     if config.audio {
         args.extend(["-c:a", "aac", "-b:a", "160k"].iter().map(|s| s.to_string()));
     }
@@ -1277,8 +1287,9 @@ fn write_clip(
         a.extend(args(&["-i", &format!("part_{i}.mp4")]));
         graph.push_str(&format!(
             "[{i}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,\
-             setsar=1,fps={},format=yuv420p[v{i}];",
-            config.fps
+             setsar=1,fps={},{}[v{i}];",
+            config.fps,
+            crate::recording::TO_VIDEO_COLORS
         ));
         inputs.push_str(&format!("[v{i}]"));
         if config.audio {
@@ -1298,6 +1309,7 @@ fn write_clip(
     for encoder in ["h264_nvenc", "h264_amf", "h264_qsv", "libx264"] {
         let mut a = a.clone();
         a.extend(encoder_args(config, encoder).into_iter().map(OsString::from));
+        a.extend(args(&crate::recording::COLOR_TAGS));
         a.extend(args(&["-movflags", "+faststart", "-y"]));
         a.push(output.into());
         last = run_ffmpeg(ffmpeg, &tmp, &a);
@@ -1694,6 +1706,53 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         TempDir(dir)
+    }
+
+    #[test]
+    fn replay_keeps_the_colours_of_the_screen() {
+        let dir = scratch("green");
+        for resolution in ["native", "720p"] {
+            let config = ReplayConfig::from_settings(&AppSettings {
+                replay_resolution: resolution.into(),
+                ..Default::default()
+            });
+            let pipeline = Pipeline { source: Source::GdiGrab, encoder: "libx264", gpu_frames: false };
+            let (_, filter) = video_input_args(&config, &pipeline, None);
+            let clip = dir.0.join("green.mp4");
+            let ok = std::process::Command::new("ffmpeg")
+                .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=lime:size=640x360:rate=30,format=bgra"])
+                .args(filter)
+                .args(video_output_args(&config, &pipeline))
+                .args(["-frames:v", "3"])
+                .arg(&clip)
+                .status()
+                .unwrap();
+            assert!(ok.success());
+            assert!(crate::video_edit::tests::is_green(&clip), "{resolution}");
+        }
+    }
+
+    #[test]
+    fn joining_runs_keeps_their_colours() {
+        let dir = scratch("green-join");
+        let config = ReplayConfig { audio: false, ..ReplayConfig::from_settings(&AppSettings::default()) };
+        // The graphics card writes the older kind of colours, and says so
+        for (first, matrix, size) in [(0, "bt470bg", "320x180"), (10, "bt709", "640x360")] {
+            let ok = std::process::Command::new("ffmpeg")
+                .current_dir(&dir.0)
+                .args(["-loglevel", "error", "-f", "lavfi", "-i"])
+                .arg(format!("color=lime:size={size}:rate=60:duration=2,format=bgra,scale=out_color_matrix={matrix}:out_range=tv,format=yuv420p"))
+                .args(encoder_args(&config, "libx264"))
+                .args(["-colorspace", matrix, "-color_range", "tv"])
+                .args(["-f", "segment", "-segment_time", "1", "-segment_format", "mpegts"])
+                .args(["-segment_start_number", &first.to_string(), "s_%08d.ts"])
+                .status()
+                .unwrap();
+            assert!(ok.success());
+        }
+        let out = dir.0.join("out.mp4");
+        write_clip(Path::new("ffmpeg"), &dir.0, &[vec![0, 1], vec![10, 11]], false, &config, &out).unwrap();
+        assert!(crate::video_edit::tests::is_green(&out));
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::recording::{
     ffmpeg_binary, ffmpeg_command, free_path, h264_args, pick_encoder, recordings_dir, run_helper,
-    sanitize_even_dimensions, working_dir,
+    sanitize_even_dimensions, working_dir, COLOR_TAGS, TO_VIDEO_COLORS,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,15 +108,17 @@ pub fn gif_preview(ffmpeg: &Path, gif: &Path, recordings: &Path) -> Result<PathB
     let dir = working_dir(recordings);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let out = dir.join(format!("{PREVIEW_PREFIX}{}.mp4", uuid::Uuid::new_v4().simple()));
-    let args: Vec<String> = [
+    let mut args: Vec<String> = [
         "-y", "-hide_banner", "-loglevel", "error", "-i", &gif.to_string_lossy(),
-        "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p",
+        "-vf", &format!("pad=ceil(iw/2)*2:ceil(ih/2)*2,{TO_VIDEO_COLORS}"),
         // a picture every few frames keeps seeking instant
         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-g", "5", "-an",
-        "-movflags", "+faststart", &out.to_string_lossy(),
+        "-movflags", "+faststart",
     ]
     .map(String::from)
     .to_vec();
+    args.extend(COLOR_TAGS.map(String::from));
+    args.push(out.to_string_lossy().into_owned());
     run_ffmpeg(ffmpeg, &args).inspect_err(|_| {
         let _ = fs::remove_file(&out);
     })?;
@@ -218,8 +220,9 @@ fn export_clip(
             };
             args.extend([
                 "-vf".into(),
-                format!("{crop_filter}pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p"),
+                format!("{crop_filter}pad=ceil(iw/2)*2:ceil(ih/2)*2,{TO_VIDEO_COLORS}"),
             ]);
+            args.extend(strings(&COLOR_TAGS));
             args.extend(strings(&h264_args(pick_encoder(ffmpeg, w, h))));
             args.extend(strings(&["-c:a", "aac", "-b:a", "192k"]));
         }
@@ -241,8 +244,35 @@ fn export_clip(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// How green pure green is in the first and the last picture, and whether players are told
+    /// how to read it. 173 is right for the colours HD players expect; the old ones give 145.
+    pub(crate) fn greens(video: &Path) -> (u8, u8, bool) {
+        let run = |args: &[&str]| std::process::Command::new(ffmpeg()).arg("-i").arg(video).args(args).output().unwrap();
+        let raw = run(&["-map", "0:v", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"]);
+        let info = String::from_utf8_lossy(&raw.stderr).into_owned();
+        let (w, h) = media_info(&ffmpeg(), video).map(|i| (i.width as usize, i.height as usize)).unwrap();
+        let last = raw.stdout.len() - w * h * 3 / 2;
+        let line = info.lines().find(|l| l.contains("Video:")).unwrap();
+        (raw.stdout[w * h / 2 + w / 2], raw.stdout[last + w * h / 2 + w / 2], line.contains("tv, bt709"))
+    }
+
+    pub(crate) fn is_green(video: &Path) -> bool {
+        let (first, last, told) = greens(video);
+        println!("{first} {last} {told}");
+        first.abs_diff(173) <= 2 && last.abs_diff(173) <= 2 && told
+    }
+
+    #[test]
+    fn a_gif_keeps_its_colours() {
+        let dir = Dir::new("colours");
+        let gif = dir.0.join("green.gif");
+        dir.make(&gif, &["-f", "lavfi", "-i", "color=lime:size=320x180:rate=10", "-t", "1"]);
+        assert!(is_green(&gif_preview(&ffmpeg(), &gif, &dir.0).unwrap()));
+        assert!(is_green(&export_clip(&ffmpeg(), &dir.0, &gif, "mp4", 0.0, 1.0, None, true).unwrap()));
+    }
 
     fn ffmpeg() -> PathBuf {
         crate::ffmpeg::find().expect("the tests need ffmpeg on PATH")

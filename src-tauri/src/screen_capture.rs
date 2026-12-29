@@ -36,6 +36,14 @@ impl RegionCapturer {
         })
     }
 
+    /// Without the part for HDR screens, to compare with.
+    #[cfg(all(test, windows))]
+    pub fn plain(x: i32, y: i32, width: u32, height: u32) -> Result<Self, String> {
+        let mut capturer = Self::new(x, y, width, height, false)?;
+        capturer.inner.hdr.clear();
+        Ok(capturer)
+    }
+
     pub fn frame_bytes(&self) -> usize {
         (self.width as usize) * (self.height as usize) * 4
     }
@@ -71,7 +79,7 @@ pub fn bgra_to_rgba(width: u32, height: u32, bgra: &[u8]) -> Result<image::RgbaI
 #[cfg(windows)]
 mod windows_impl {
     use windows::Win32::Graphics::Gdi::{
-        BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
+        BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC, ReleaseDC,
         SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HBITMAP,
         HDC, HGDIOBJ, SRCCOPY,
     };
@@ -90,6 +98,8 @@ mod windows_impl {
         width: u32,
         height: u32,
         cursor: bool,
+        /// The parts on HDR screens, which GDI gives the wrong brightness.
+        pub(super) hdr: Vec<crate::hdr::ScreenPart>,
     }
 
     impl GdiRegionCapturer {
@@ -152,6 +162,7 @@ mod windows_impl {
                     width,
                     height,
                     cursor,
+                    hdr: crate::hdr::parts(x, y, width, height, false),
                 })
             }
         }
@@ -203,6 +214,15 @@ mod windows_impl {
                     SRCCOPY | CAPTUREBLT,
                 )
                 .map_err(|e| format!("screen blit failed: {e}"))?;
+                if !self.hdr.is_empty() {
+                    // Windows may still be drawing into the bitmap
+                    let _ = GdiFlush();
+                    let len = (self.width as usize) * (self.height as usize) * 4;
+                    let picture = std::slice::from_raw_parts_mut(self.bits, len);
+                    for part in &mut self.hdr {
+                        part.paint(picture, self.width as usize);
+                    }
+                }
                 if self.cursor {
                     self.draw_cursor();
                 }

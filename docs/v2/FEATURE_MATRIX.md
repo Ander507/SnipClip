@@ -44,7 +44,7 @@ Competitor cells are what the vendor documents, not what we tested. Nothing here
 | Backgrounds and padding | ○ | ● | ● |
 | Formats | ◐ PNG | ● several | ● PNG, JPEG, WebP |
 | QR scan | ○ | ● | ● |
-| HDR correction | ○ | ● | ● |
+| HDR correction | ◐ in V2, not yet tried on an HDR screen | ● | ● |
 | Upload destinations | ○ | ● | ○ by design, local-first |
 
 ## Recording and replay

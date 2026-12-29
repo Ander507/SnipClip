@@ -17,6 +17,8 @@ mod password;
 mod paste;
 mod raw_mkv;
 mod recorder_bar;
+#[cfg(windows)]
+mod hdr;
 mod recording;
 mod replay;
 mod replay_toast;
