@@ -87,6 +87,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <ErrorScreen
       overlay={overlay}
       close={isVideoEditorView ? () => invoke("close_video_editor") : undefined}
+      onError={isVideoEditorView || overlay !== undefined ? undefined : () => invoke("library_drawn")}
     >
       {/* null fallback keeps the transparent overlay windows from flashing a background */}
       <Suspense fallback={null}>

@@ -54,6 +54,43 @@ fn remember(place: &mut Option<Place>, now: Place, minimized: bool) {
     });
 }
 
+/// A new window is empty until its page has the first clips, so it stays hidden till then.
+struct Page {
+    made: Instant,
+    drawn: bool,
+}
+
+/// A page that never says it is ready is shown anyway.
+const PATIENCE: Duration = Duration::from_secs(3);
+
+impl Page {
+    fn can_be_shown(&self, now: Instant) -> bool {
+        self.drawn || now.duration_since(self.made) >= PATIENCE
+    }
+}
+
+static PAGE: Mutex<Option<Page>> = Mutex::new(None);
+
+/// The page calls this when it has something to show.
+#[tauri::command]
+pub fn library_drawn(app: AppHandle) {
+    if let Some(page) = PAGE.lock().as_mut() {
+        page.drawn = true;
+    }
+    show_new(&app);
+}
+
+/// Shows a window that waited for its page. One already on screen is left alone, so this never
+/// takes the focus from another app.
+fn show_new(app: &AppHandle) {
+    let on_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if !is_on_screen(&on_main) {
+            show_now(&on_main);
+        }
+    });
+}
+
 fn window(app: &AppHandle) -> Option<WebviewWindow> {
     if UNLOADED.load(Ordering::SeqCst) {
         return None;
@@ -82,6 +119,9 @@ fn show_now(app: &AppHandle) {
         return;
     }
     if let Some(win) = window(app) {
+        if PAGE.lock().as_ref().is_some_and(|page| !page.can_be_shown(Instant::now())) {
+            return; // `show_new` will
+        }
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
@@ -143,7 +183,7 @@ fn make_again(app: &AppHandle) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let win = build(app, false).map_err(|e| e.to_string())?;
+    let win = build(app).map_err(|e| e.to_string())?;
     // copied out first: moving the window below calls `placed`, which needs the lock
     let place = *PLACE.lock();
     if let Some(place) = place {
@@ -169,8 +209,8 @@ fn make_again(app: &AppHandle) -> Result<(), String> {
 }
 
 /// Transparency is needed for Mica / Acrylic and stays Windows-only: WebKitGTK can draw a blank
-/// transparent window.
-pub fn build(app: &AppHandle, visible: bool) -> tauri::Result<WebviewWindow> {
+/// transparent window. Made hidden, see [`Page`].
+pub fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let mut config = app
         .config()
         .app
@@ -180,8 +220,14 @@ pub fn build(app: &AppHandle, visible: bool) -> tauri::Result<WebviewWindow> {
         .cloned()
         .ok_or(tauri::Error::WindowNotFound)?;
     config.transparent = cfg!(windows);
-    config.visible = visible;
+    config.visible = false;
     NOTHING_OPEN.store(false, Ordering::SeqCst);
+    *PAGE.lock() = Some(Page { made: Instant::now(), drawn: false });
+    let waiting = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(PATIENCE);
+        show_new(&waiting);
+    });
     WebviewWindowBuilder::from_config(app, &config)?.build()
 }
 
@@ -255,6 +301,16 @@ mod tests {
         assert!(can_unload(KEEP_HIDDEN, true));
         assert!(!can_unload(KEEP_HIDDEN - Duration::from_secs(1), true));
         assert!(!can_unload(KEEP_HIDDEN * 100, false), "an open edit is never thrown away");
+    }
+
+    #[test]
+    fn it_is_shown_once_drawn_or_after_a_while_without_an_answer() {
+        let made = Instant::now();
+        let mut page = Page { made, drawn: false };
+        assert!(!page.can_be_shown(made + PATIENCE / 2), "it would be empty");
+        assert!(page.can_be_shown(made + PATIENCE), "it must never stay hidden");
+        page.drawn = true;
+        assert!(page.can_be_shown(made));
     }
 
     #[test]

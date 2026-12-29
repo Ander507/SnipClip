@@ -13,6 +13,7 @@ type Props = {
   /** Set for overlays: how to put it away. `null` when there is nothing to close. */
   overlay?: OverlayClose;
   close?: () => Promise<unknown>;
+  onError?: () => Promise<unknown>;
 };
 
 /** Catches what would otherwise leave the window blank until SnipClip is restarted. */
@@ -25,7 +26,8 @@ export class ErrorScreen extends Component<Props, { error: unknown; failed: bool
 
   componentDidCatch(error: unknown, info: ErrorInfo) {
     console.error(error, info.componentStack);
-    const { overlay } = this.props;
+    const { overlay, onError } = this.props;
+    if (onError) void onError().catch(console.error);
     if (overlay === undefined) return;
     if (overlay) void invoke(overlay.command, overlay.args).catch(console.error);
     // at once the first time, then slowly, so a lasting fault does not keep the computer busy

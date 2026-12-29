@@ -665,6 +665,11 @@ export function openInLibrary(event: "open-settings" | "open-screenshot-editor",
   return invoke("open_in_library", { event, payload });
 }
 
+/** The library has something to show. It stays hidden until then. */
+export function libraryDrawn(): Promise<void> {
+  return invoke("library_drawn");
+}
+
 /** Tells the app if the hidden library can be unloaded without losing anything. */
 export function libraryHasNothingOpen(nothing: boolean): Promise<void> {
   return invoke("library_has_nothing_open", { nothing });

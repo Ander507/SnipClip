@@ -144,6 +144,7 @@ pub fn run() {
             windows_on_demand::window_ready,
             library_window::open_in_library,
             library_window::library_has_nothing_open,
+            library_window::library_drawn,
             commands::install_ffmpeg,
             commands::cancel_ffmpeg_download,
             commands::stop_region_recording,
@@ -213,7 +214,10 @@ pub fn run() {
             // Built here instead of from config, so its first call can't come before the database is
             // there. Started hidden, it is made when first opened, unless it has something to say.
             if !start_hidden || app.state::<parking_lot::Mutex<Option<backup::StartupNotice>>>().lock().is_some() {
-                library_window::build(app.handle(), !start_hidden)?;
+                library_window::build(app.handle())?;
+                if !start_hidden {
+                    library_window::show(app.handle());
+                }
             }
             windows_on_demand::make_always_loaded(app.handle())?;
 

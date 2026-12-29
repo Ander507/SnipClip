@@ -1997,6 +1997,7 @@ mod thread_tests {
         "window_ready",
         "open_in_library",
         "library_has_nothing_open",
+        "library_drawn",
         "take_startup_notice",
         "cancel_ffmpeg_download",
         "get_clipboard_paused",

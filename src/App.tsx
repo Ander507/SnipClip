@@ -37,6 +37,7 @@ import {
   getClipboardPaused,
   toggleClipboardPaused,
   copyTextFromImage,
+  libraryDrawn,
   vaultStatus,
   takeStartupNotice,
   unlockVault,
@@ -170,6 +171,13 @@ function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [clipboardPaused, setClipboardPaused] = useState(false);
   const [vaultLocked, setVaultLocked] = useState(false);
+  // What the first picture of the window needs
+  const [listed, setListed] = useState(false);
+  const [lockKnown, setLockKnown] = useState(false);
+  const drawn = lockKnown && (listed || vaultLocked);
+  useEffect(() => {
+    if (drawn) void libraryDrawn().catch(console.error);
+  }, [drawn]);
   const lockRef = useRef<HTMLFormElement>(null);
   useModal(lockRef, vaultLocked);
   const [vaultPassword, setVaultPassword] = useState("");
@@ -240,6 +248,7 @@ function App() {
       lastLoadedRef.current = raw?.[raw.length - 1] ?? null;
       const data = (raw ?? []).filter((i) => !deletedRef.current.has(i.id));
       setItems(Array.isArray(data) ? data : []);
+      setListed(true);
       // A new search starts on its top hit, so "type, Enter" copies what you see first
       const queryChanged = lastRefreshQueryRef.current !== debouncedQuery;
       lastRefreshQueryRef.current = debouncedQuery;
@@ -360,6 +369,7 @@ function App() {
               setVaultLocked(true);
               void emit("vault-locked");
             }
+            setLockKnown(true);
           })
           .catch(console.error);
       })

@@ -43,7 +43,8 @@ FAKE = r"""
   const find = (q) => items.filter((i) => !q || i.content.includes(q));
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const commands = {
-    list_items: ({ category, query, limit, after }) => {
+    list_items: async ({ category, query, limit, after }) => {
+      if (options.slowList) await sleep(options.slowList);
       const found = find(query).filter((i) => inTab(i, category));
       const from = after ? found.findIndex((i) => i.createdAt < after.createdAt) : 0;
       return from < 0 ? [] : found.slice(from, from + limit); },
@@ -144,11 +145,11 @@ with sync_playwright() as p:
 
     blocked = []
 
-    def open_page(query="", settings=None, mixed=False, missed=None, locked=False, transforms=[], **options):
+    def open_page(query="", settings=None, mixed=False, missed=None, locked=False, transforms=[], slowList=0, **options):
         page = browser.new_page(viewport={"width": 1000, "height": 700}, **options)
         page.on("console", lambda m: blocked.append(m.text) if m.text.startswith("POLICY") else None)
         page.on("pageerror", lambda e: print("      page error:", str(e)[:200]))
-        page.add_init_script(f"window.fakeOptions = {json.dumps({'settings': settings or {}, 'mixed': mixed, 'missed': missed, 'locked': locked, 'transforms': transforms})}")
+        page.add_init_script(f"window.fakeOptions = {json.dumps({'settings': settings or {}, 'mixed': mixed, 'missed': missed, 'locked': locked, 'transforms': transforms, 'slowList': slowList})}")
         page.add_init_script(FAKE)
         page.goto(URL + query)
         page.wait_for_timeout(700)
@@ -217,6 +218,20 @@ with sync_playwright() as p:
     check("library: loading stops at the end", page.evaluate("fake.count('list_items')") == before, before)
     page.close()
 
+    # The library stays hidden until it has something to show
+    drawn = "fake.calls.filter((c) => c.cmd === 'library_drawn').length"
+    page = open_page(slowList=1500)
+    check("library: not shown while its clips load", page.get_by_text("clip 1", exact=True).count() == 0
+          and page.evaluate(drawn) == 0, page.evaluate(drawn))
+    page.get_by_text("clip 1", exact=True).first.wait_for()
+    page.wait_for_timeout(100)
+    check("library: shown once its clips are there", page.evaluate(drawn) == 1, page.evaluate(drawn))
+    page.close()
+    page = open_page(locked=True, slowList=60000)
+    page.wait_for_timeout(300)
+    check("library: shown when it asks for the password", page.evaluate(drawn) == 1, page.evaluate(drawn))
+    page.close()
+
     # A window that breaks says so, or gets out of the way
     def broken_window(query, chunk, times=1):
         page = browser.new_page(viewport={"width": 1000, "height": 700})
@@ -235,8 +250,9 @@ with sync_playwright() as p:
         page.wait_for_timeout(1200)
         return page, asked
 
-    page, _ = broken_window("", "App")
+    page, asked = broken_window("", "App")
     check("broken library: says what happened", page.get_by_role("alert").count() == 1)
+    check("broken library: is shown", "library_drawn" in asked)
     page.get_by_role("button", name="Reload").click(timeout=2000)
     page.wait_for_timeout(1200)
     check("broken library: Reload brings it back", page.get_by_text("clip 1", exact=True).count() > 0)
