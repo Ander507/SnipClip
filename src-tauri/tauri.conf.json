@@ -29,6 +29,7 @@
       },
       {
         "label": "snipper",
+        "create": false,
         "title": "SnipClip Snipper",
         "url": "index.html?mode=snip",
         "width": 800,
@@ -80,6 +81,7 @@
       },
       {
         "label": "command_palette",
+        "create": false,
         "title": "SnipClip Palette",
         "url": "index.html?view=palette",
         "width": 600,

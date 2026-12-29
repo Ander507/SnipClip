@@ -115,7 +115,11 @@
   - C22 was already fixed by the recorder rewrite; now has a test. At 60 fps pictures are taken 0.45 ms late by median, 12.9 ms at worst (made-up picture)
   - Still without a time limit: the ffmpeg steps that write the finished file (`run_ffmpeg`, `run_helper`)
   - 208 Rust tests, 3 of 3 full runs. Not tried in the real app
-  - **Next:** the rest of the medium, low and performance tables in `docs/v2/AUDIT.md`: F24 (error screen), startup time
+- [x] Error screen (F24, `ErrorScreen.tsx`): a broken library or video editor says so, with Reload and Close. Overlays are put away and load again by themselves, at most every 10 s if they keep breaking. Errors are not written to a file
+- [ ] Startup: the library window is now made first. The area picker and popup were made before it, by Tauri, so it waited for both (`make_always_loaded`). **Not measured**: 724 ms (v1.8.1) against the 500 ms target needs a run on the real screen
+  - Also: the page started in cyan instead of mint before a theme was saved
+  - 208 Rust tests (3 of 3 full runs), 96 interface checks
+  - **Next:** one run of the real app: startup time, and everything listed as not tried in the real app. After that: clean-up (F35, F37, npm audit), docs, version 2.0.0, licence
 - [x] Search (`db.rs`): the popup walks `idx_items_best` instead of sorting every match. Library search ignores case in all languages (`has`, not LIKE) and no longer matches inside picture data. 174 Rust tests. Speed: `docs/v2/BENCHMARKS.md`
 
 Known limits of step 1: folders under `backups` are never deleted automatically, and restoring an encrypted backup through the UI is covered by backend tests only.

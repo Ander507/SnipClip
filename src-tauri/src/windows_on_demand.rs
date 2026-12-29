@@ -3,8 +3,9 @@
 //! Every window is a web page with a browser process of its own. All seven used to be loaded
 //! from start to finish, which was 761 of the 817 MB SnipClip used while doing nothing.
 //!
-//! The ones made by [`get`] (`"create": false` in tauri.conf.json) now exist only while used. The others have to appear at
-//! once, so they stay loaded, but the browser engine is told to give back what it can.
+//! The ones made by [`get`] now exist only while used. [`ALWAYS_LOADED`] have to appear at once, so
+//! they stay loaded, but the browser engine is told to give back what it can. All are
+//! `"create": false` in tauri.conf.json, else Tauri makes them before the library window.
 
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -12,6 +13,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow, WebviewWindowBuilder};
+
+/// They have to appear the moment they are asked for.
+const ALWAYS_LOADED: [&str; 2] = ["command_palette", "snipper"];
 
 /// Long enough that a few screenshots or clips in a row share one window.
 const KEEP_HIDDEN: Duration = Duration::from_secs(60);
@@ -22,6 +26,20 @@ const CHECK_EVERY: Duration = Duration::from_secs(5);
 /// a window waits for that thread.
 static USED: Mutex<Vec<(&'static str, Instant)>> = Mutex::new(Vec::new());
 
+/// Called at the start, after the library window: that is the one the user waits for.
+pub fn make_always_loaded(app: &AppHandle) -> tauri::Result<()> {
+    for label in ALWAYS_LOADED {
+        make(app, label)?;
+    }
+    Ok(())
+}
+
+fn make(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
+    let windows = &app.config().app.windows;
+    let config = windows.iter().find(|w| w.label == label).ok_or(tauri::Error::WindowNotFound)?;
+    WebviewWindowBuilder::from_config(app, config)?.build()
+}
+
 /// The window, made first if needed. Not for the main thread, see [`USED`].
 pub fn get(app: &AppHandle, label: &'static str) -> Result<WebviewWindow, String> {
     let mut used = USED.lock();
@@ -30,16 +48,7 @@ pub fn get(app: &AppHandle, label: &'static str) -> Result<WebviewWindow, String
     if let Some(win) = app.get_webview_window(label) {
         return Ok(win);
     }
-    let config = app
-        .config()
-        .app
-        .windows
-        .iter()
-        .find(|w| w.label == label)
-        .ok_or_else(|| format!("no window called {label}"))?;
-    WebviewWindowBuilder::from_config(app, config)
-        .and_then(|b| b.build())
-        .map_err(|e| e.to_string())
+    make(app, label).map_err(|e| format!("window {label}: {e}"))
 }
 
 // ---------------------------------------------------------------- messages to a new window
@@ -249,13 +258,17 @@ mod tests {
 
     const ON_DEMAND: [&str; 4] = ["screenshot_popup", "recorder_bar", "video_editor", "replay_toast"];
 
+    /// Tauri makes the windows without `"create": false` before SnipClip's own start, so the
+    /// library would have to wait for them.
     #[test]
-    fn the_config_agrees_on_which_windows_are_made_later() {
+    fn every_window_is_made_by_snipclip_itself() {
         let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        for w in config["app"]["windows"].as_array().unwrap() {
+        let windows = config["app"]["windows"].as_array().unwrap();
+        assert_eq!(windows.len(), 1 + ALWAYS_LOADED.len() + ON_DEMAND.len());
+        for w in windows {
             let label = w["label"].as_str().unwrap();
-            let later = w["create"] == json!(false);
-            assert_eq!(later, label == "main" || ON_DEMAND.contains(&label), "{label}");
+            assert_eq!(w["create"], json!(false), "{label}");
+            assert!(label == "main" || ALWAYS_LOADED.contains(&label) || ON_DEMAND.contains(&label), "{label}");
         }
     }
 }

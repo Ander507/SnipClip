@@ -215,6 +215,7 @@ pub fn run() {
             if !start_hidden || app.state::<parking_lot::Mutex<Option<backup::StartupNotice>>>().lock().is_some() {
                 library_window::build(app.handle(), !start_hidden)?;
             }
+            windows_on_demand::make_always_loaded(app.handle())?;
 
             if at_rest_locked {
                 let _ = app.emit(
@@ -258,12 +259,6 @@ pub fn run() {
             windows_on_demand::start_keeper(app.handle().clone());
             clipboard::start_monitor(app.handle().clone());
             paste::start_foreground_tracker(app.handle().clone());
-
-            // Keep snipper webview warm and hidden so the first hotkey is instant
-            if let Some(snipper) = app.get_webview_window("snipper") {
-                let _ = snipper.hide();
-                let _ = snipper.set_always_on_top(true);
-            }
 
             if start_hidden {
                 clipboard::set_main_ui_visible(false);

@@ -175,7 +175,7 @@ Totals: 2 Critical, 7 High, 18 Medium, 12 Low.
 - Fix: Add a strict CSP; split capabilities per window; remove unused permissions; strip hash/salt from the settings DTO.
 
 ### F24. No error boundary
-- Status: CONFIRMED
+- Status: CONFIRMED, fixed on `v2`
 - Where: `src/main.tsx` (no `componentDidCatch` anywhere in `src/`)
 - What: One render exception (bad item payload, failed lazy chunk) blanks a window until restart; `Suspense fallback={null}`.
 - Fix: Boundary per window with Reload; log to a file.
