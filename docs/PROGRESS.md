@@ -100,6 +100,7 @@
   - Checked on both screens here with HDR **off**: every pixel that stood still equals the GDI capture, also on the portrait screen. About 10 ms per 2560x1440 picture (idle priority, 8 threads). `cargo test --lib -- agrees_with_the_plain --ignored --nocapture` repeats it, and on an HDR screen shows how far off GDI is
   - Found on the way: a recording lost its ending when the encoder was busy at the stop, because the last picture could be skipped. It is now always kept
   - Checks: 195 Rust tests, 5 of 5 full runs at below-normal priority. At idle priority the tests that measure time can fail when the PC is busy (1 run in 4)
+  - **Blocked:** neither screen here supports HDR (Windows says so, 2026-12-29). Needs someone with an HDR screen. Until then do not advertise HDR, and list it as untested in the release notes
   - **To do with HDR on:** run that test; see what `ddagrab` gives in 8-bit, then decide how replay should convert. Replay and the GDI fallback are unchanged. Turning HDR on during a recording is not picked up
   - **Next:** the rest of the medium, low and performance tables in `docs/v2/AUDIT.md`: B16 (history limit), C19/C20/C22 (recording), F24 (error screen)
 - [x] Search (`db.rs`): the popup walks `idx_items_best` instead of sorting every match. Library search ignores case in all languages (`has`, not LIKE) and no longer matches inside picture data. 174 Rust tests. Speed: `docs/v2/BENCHMARKS.md`
