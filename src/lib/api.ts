@@ -146,9 +146,14 @@ export function togglePin(id: number): Promise<boolean> {
   return invoke("toggle_pin", { id });
 }
 
-/** Removes the library entry only; a clip's file stays on disk. */
+/** Removes the library entry only; a clip's file stays on disk. Gone at once, see `undoDeleteItem`. */
 export function deleteItem(id: number): Promise<void> {
   return invoke("delete_item", { id });
+}
+
+/** Brings back the item deleted last. False when that is too long ago. */
+export function undoDeleteItem(id: number): Promise<boolean> {
+  return invoke("undo_delete_item", { id });
 }
 
 /** Moves a clip/GIF file to the Recycle Bin and removes its entry. Resolves to the file name. */

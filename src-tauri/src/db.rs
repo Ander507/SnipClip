@@ -1,9 +1,10 @@
 use chrono::{DateTime, Utc};
 use crate::vault::VaultKey;
+use rusqlite::types::Value;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 pub const DEFAULT_HOTKEY_CLIPBOARD: &str = "Control+Shift+V";
@@ -580,7 +581,20 @@ pub struct Database {
     key: Mutex<Option<VaultKey>>,
     /// The connection is an empty in-memory stand-in until the password is entered.
     locked: AtomicBool,
+    /// The clip deleted last, while it can still be brought back. Only ever in memory.
+    deleted: Mutex<Option<Deleted>>,
 }
+
+struct Deleted {
+    /// Tells two deletions of the same clip apart.
+    serial: u64,
+    id: i64,
+    item: Option<Vec<Value>>,
+    files: Vec<Vec<Value>>,
+}
+
+const DELETED_COLUMNS: &str = "id, content_type, preview, is_pinned, created_at, use_count, \
+    last_used_at, source_app, width, height, content";
 
 /// Created after `move_content_last`, because rebuilding the table drops its indexes.
 /// `idx_items_pinned` is gone on purpose: the composite index covers it and also serves the
@@ -630,6 +644,7 @@ impl Database {
             conn: Mutex::new(conn),
             key: Mutex::new(key),
             locked: AtomicBool::new(locked),
+            deleted: Mutex::new(None),
         };
         db.ensure_default_settings()?;
         db.ensure_fts_populated()?;
@@ -644,6 +659,8 @@ impl Database {
         let conn = Connection::open(path).map_err(|e| e.to_string())?;
         if let Some(key) = key {
             crate::vault::apply_key(&conn, key).map_err(|e| e.to_string())?;
+            // Temporary files would not be encrypted
+            conn.execute_batch("PRAGMA temp_store = MEMORY;").map_err(|e| e.to_string())?;
         }
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|e| e.to_string())?;
@@ -748,6 +765,8 @@ impl Database {
             PRAGMA journal_mode = WAL;
             -- With WAL, NORMAL stays crash-safe and skips an fsync on every single copy.
             PRAGMA synchronous = NORMAL;
+            -- Overwrite what is deleted instead of only marking its space as free.
+            PRAGMA secure_delete = ON;
             -- `content` is declared last on purpose, see `move_content_last`.
             CREATE TABLE IF NOT EXISTS items (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -796,6 +815,10 @@ impl Database {
             )
             .map_err(|e| e.to_string())?;
         }
+        // The same for the search index
+        conn.execute_batch("INSERT INTO items_fts(items_fts, rank) VALUES ('secure-delete', 1);")
+            .map_err(|e| e.to_string())?;
+        Self::wipe_deleted_once(conn);
         if version < SCHEMA_VERSION {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(|e| e.to_string())?;
@@ -1653,8 +1676,6 @@ impl Database {
         height: Option<u32>,
     ) -> Result<ClipboardItem, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        // The old picture may show what the edit hides, so wipe it instead of only freeing it
-        let _ = conn.execute_batch("PRAGMA secure_delete = ON;");
         // Crops change the pixel size — keep the stored dimensions in step (None keeps the old value)
         let updated = conn
             .execute(
@@ -1664,7 +1685,8 @@ impl Database {
                 params![content, preview, id, width, height],
             )
             .map_err(|e| e.to_string());
-        let _ = conn.execute_batch("PRAGMA secure_delete = OFF; PRAGMA wal_checkpoint(TRUNCATE);");
+        // The old picture may show what the edit hides
+        Self::wipe_log_conn(&conn);
         let updated = updated?;
         if updated == 0 {
             return Err("item not found".into());
@@ -1871,11 +1893,112 @@ impl Database {
         Ok(pinned != 0)
     }
 
+    /// Deletes for good, but keeps the clip in memory until `forget_deleted` or the next delete.
+    /// Quitting in between leaves it deleted.
+    ///
+    /// Returns what to give `forget_deleted`.
+    pub fn delete_with_undo(&self, id: i64) -> Result<u64, String> {
+        static SERIAL: AtomicU64 = AtomicU64::new(0);
+        let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+        let deleted = {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            let rows = |sql: &str| -> rusqlite::Result<Vec<Vec<Value>>> {
+                let mut stmt = conn.prepare(sql)?;
+                let columns = stmt.column_count();
+                let rows = stmt.query_map([id], |r| (0..columns).map(|i| r.get(i)).collect())?;
+                rows.collect()
+            };
+            Deleted {
+                serial,
+                id,
+                item: rows(&format!("SELECT {DELETED_COLUMNS} FROM items WHERE id = ?1"))
+                    .map_err(|e| e.to_string())?
+                    .pop(),
+                files: rows("SELECT path, item_id, fingerprint FROM screenshot_files WHERE item_id = ?1")
+                    .map_err(|e| e.to_string())?,
+            }
+        };
+        self.delete(id)?;
+        *self.deleted.lock().map_err(|e| e.to_string())? = Some(deleted);
+        Ok(serial)
+    }
+
+    /// Whether the clip is back: only the last one deleted can be, and only for a moment.
+    pub fn undo_delete(&self, id: i64) -> Result<bool, String> {
+        let mut deleted = self.deleted.lock().map_err(|e| e.to_string())?;
+        let Some(Deleted { item: Some(item), files, .. }) = deleted.as_ref().filter(|d| d.id == id) else {
+            return Ok(false);
+        };
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute(
+            &format!("INSERT INTO items ({DELETED_COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"),
+            rusqlite::params_from_iter(item),
+        )
+        .map_err(|e| e.to_string())?;
+        for file in files {
+            tx.execute(
+                "INSERT OR IGNORE INTO screenshot_files (path, item_id, fingerprint) VALUES (?1, ?2, ?3)",
+                rusqlite::params_from_iter(file),
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        let (kind, preview, content): (String, String, String) = tx
+            .query_row("SELECT content_type, preview, content FROM items WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .map_err(|e| e.to_string())?;
+        Self::fts_upsert_conn(&tx, id, &kind, &content, &preview)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        *deleted = None;
+        Ok(true)
+    }
+
+    pub fn forget_deleted(&self, serial: u64) {
+        if let Ok(mut deleted) = self.deleted.lock() {
+            if deleted.as_ref().is_some_and(|d| d.serial == serial) {
+                *deleted = None;
+            }
+        }
+    }
+
+    /// The write-ahead log keeps what was deleted until it is emptied.
+    pub fn wipe_log(&self) {
+        if let Ok(conn) = self.conn.lock() {
+            Self::wipe_log_conn(&conn);
+        }
+    }
+
+    fn wipe_log_conn(conn: &Connection) {
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+
+    /// Deleting only marks space as free, so clips deleted before `secure_delete` was on can
+    /// still be in the file. Once per library: write it anew without them.
+    fn wipe_deleted_once(conn: &Connection) {
+        let done: bool = conn
+            .query_row("SELECT EXISTS (SELECT 1 FROM settings WHERE key = 'deleted_wiped')", [], |r| r.get(0))
+            .unwrap_or(false);
+        if done {
+            return;
+        }
+        let wiped = conn.execute_batch(
+            "INSERT INTO items_fts(items_fts) VALUES ('rebuild');
+             VACUUM;
+             INSERT INTO settings (key, value) VALUES ('deleted_wiped', '1');",
+        );
+        match wiped {
+            Ok(()) => Self::wipe_log_conn(conn),
+            Err(e) => eprintln!("deleted clips not wiped, trying again next time: {e}"),
+        }
+    }
+
     pub fn delete(&self, id: i64) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let _ = Self::fts_delete_conn(&conn, id);
         conn.execute("DELETE FROM items WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
+        Self::wipe_log_conn(&conn);
         Ok(())
     }
 
@@ -1975,6 +2098,7 @@ impl Database {
             return Err("item not found or not editable".into());
         }
         let _ = Self::fts_upsert_conn(&conn, id, content_type, content, preview);
+        Self::wipe_log_conn(&conn);
         drop(conn);
         self.get(id)?.ok_or_else(|| "item not found".to_string())
     }
@@ -1999,6 +2123,9 @@ impl Database {
             "DELETE FROM items_fts WHERE rowid NOT IN (SELECT id FROM items)",
             [],
         );
+        Self::wipe_log_conn(&conn);
+        drop(conn);
+        *self.deleted.lock().map_err(|e| e.to_string())? = None;
         Ok(())
     }
 }
@@ -2111,9 +2238,138 @@ mod tests {
                 let rows = stmt.query_map([], |r| r.get::<_, i64>(0)).unwrap();
                 rows.count()
             });
+            let next_id = std::cell::Cell::new(1000);
+            time("delete one", &|| {
+                next_id.set(next_id.get() + 7);
+                db.delete_with_undo(next_id.get()).map(|_| 1).unwrap()
+            });
+            db.conn.lock().unwrap().execute("DELETE FROM settings WHERE key = 'deleted_wiped'", []).unwrap();
+            let start = std::time::Instant::now();
+            Database::wipe_deleted_once(&db.conn.lock().unwrap());
+            println!("{name}: wiping an old library once: {:.0} ms", start.elapsed().as_secs_f64() * 1000.0);
+            // as many as the history can hold
+            db.conn.lock().unwrap().execute("UPDATE items SET is_pinned = id > 1000", []).unwrap();
+            let start = std::time::Instant::now();
+            db.clear_unpinned().unwrap();
+            println!("{name}: clear 1,000 clips: {:.0} ms", start.elapsed().as_secs_f64() * 1000.0);
             drop(db);
             let _ = std::fs::remove_dir_all(path.parent().unwrap());
         }
+    }
+
+    const SECRET: &str = "qxjkvwsecret77";
+
+    /// Whether any part of the library's files still holds the secret, search index included.
+    fn on_disk(path: &Path) -> Vec<String> {
+        let has = |p: &PathBuf| {
+            let bytes = std::fs::read(p).unwrap_or_default().to_ascii_lowercase();
+            bytes.windows(SECRET.len()).any(|w| w == SECRET.as_bytes())
+        };
+        let files = std::fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().path());
+        files.filter(has).map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect()
+    }
+
+    fn library_with_secret(name: &str) -> (PathBuf, Database, i64) {
+        let path = temp_db(name);
+        let db = Database::open(path.clone()).unwrap();
+        (0..30).for_each(|i| drop(db.insert("text", &format!("clip {i}"), "clip").unwrap()));
+        // long enough to need pages of its own
+        let long = format!("{SECRET} {}", "filler words ".repeat(1000));
+        let id = db.insert("text", &long, SECRET).unwrap().id;
+        (0..30).for_each(|i| drop(db.insert("text", &format!("later {i}"), "later").unwrap()));
+        assert!(!on_disk(&path).is_empty(), "the test looks in the wrong place");
+        (path, db, id)
+    }
+
+    #[test]
+    fn nothing_of_a_deleted_clip_stays_in_the_file() {
+        let nothing: [String; 0] = [];
+        let (path, db, id) = library_with_secret("wipe-delete");
+        db.delete(id).unwrap();
+        assert_eq!(on_disk(&path), nothing, "delete");
+
+        let (path, db, id) = library_with_secret("wipe-undo");
+        db.delete_with_undo(id).unwrap();
+        assert_eq!(on_disk(&path), nothing, "delete with undo");
+
+        let (path, db, _) = library_with_secret("wipe-clear");
+        db.clear_unpinned().unwrap();
+        assert_eq!(on_disk(&path), nothing, "clear");
+
+        let (path, db, id) = library_with_secret("wipe-edit");
+        db.update_text_content(id, "harmless").unwrap();
+        assert_eq!(on_disk(&path), nothing, "edit");
+
+        let (path, db, _) = library_with_secret("wipe-trim");
+        (0..50).for_each(|i| drop(db.insert("text", &format!("even later {i}"), "later").unwrap()));
+        db.prune_unpinned_to_limit(1).unwrap(); // raised to the smallest limit there is
+        assert!(db.search_clipboard(SECRET, 1).unwrap().is_empty());
+        db.wipe_log();
+        assert_eq!(on_disk(&path), nothing, "history limit");
+    }
+
+    #[test]
+    fn clips_deleted_by_an_older_version_are_wiped_when_the_library_is_opened() {
+        let (path, db, id) = library_with_secret("wipe-old");
+        {
+            // the way v1.8.1 deletes
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch(
+                "PRAGMA secure_delete = OFF;
+                 INSERT INTO items_fts(items_fts, rank) VALUES ('secure-delete', 0);
+                 DELETE FROM settings WHERE key = 'deleted_wiped';",
+            )
+            .unwrap();
+            conn.execute("DELETE FROM items_fts WHERE rowid = ?1", [id]).unwrap();
+            conn.execute("DELETE FROM items WHERE id = ?1", [id]).unwrap();
+        }
+        drop(db);
+        assert!(!on_disk(&path).is_empty());
+        let db = Database::open(path.clone()).unwrap();
+        assert!(on_disk(&path).is_empty(), "{:?}", on_disk(&path));
+        assert_eq!(db.list(None, None, 100).unwrap().len(), 60);
+        assert_eq!(db.search_clipboard("later", 100).unwrap().len(), 30);
+    }
+
+    #[test]
+    fn a_deleted_clip_can_be_brought_back_whole_for_a_moment() {
+        let (_, db, id) = library_with_secret("undo");
+        db.toggle_pin(id).unwrap();
+        db.record_use(id).unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("INSERT INTO screenshot_files VALUES ('a.png', ?1, 'print')", [id])
+            .unwrap();
+        let row = |db: &Database| {
+            let conn = db.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT preview || is_pinned || created_at || use_count || last_used_at || content
+                    || (SELECT path || fingerprint FROM screenshot_files WHERE item_id = items.id)
+                 FROM items WHERE id = ?1",
+                [id],
+                |r| r.get::<_, String>(0),
+            )
+        };
+        let before = row(&db).unwrap();
+        db.delete_with_undo(id).unwrap();
+        assert!(db.get(id).unwrap().is_none());
+        assert!(db.search_clipboard(SECRET, 10).unwrap().is_empty());
+        assert!(!db.undo_delete(id + 1).unwrap(), "only the clip that was deleted");
+        assert!(db.undo_delete(id).unwrap());
+        assert_eq!(row(&db).unwrap(), before);
+        assert_eq!(db.search_clipboard(SECRET, 10).unwrap().len(), 1);
+        assert!(!db.undo_delete(id).unwrap(), "only once");
+
+        let first = db.delete_with_undo(id).unwrap();
+        assert!(db.undo_delete(id).unwrap());
+        let second = db.delete_with_undo(id).unwrap();
+        db.forget_deleted(first);
+        assert!(db.undo_delete(id).unwrap(), "the time of an earlier delete ran out, not of this one");
+        let third = db.delete_with_undo(id).unwrap();
+        assert!(third > second);
+        db.forget_deleted(third);
+        assert!(!db.undo_delete(id).unwrap(), "too late");
     }
 
     #[test]

@@ -72,7 +72,11 @@
 - [x] Keyboard: popup (Tab, focus ring, Enter on buttons), `SelectDropdown`, Tab held inside dialogs (`src/lib/useModal.ts`), no shortcuts behind the lock screen, selected clip given to screen readers
 - [x] Contrast: `accentText`, `withReadableText` in `src/lib/theme.ts`. Use `text-accent-text` for text, `accent` for fills. Colours people picked themselves are left alone. Smallest text 11 px
   - Checks: 178 Rust tests, `scripts/ui_check.py` 77, `node scripts/theme_check.mjs` 31 palettes. Not run in the real app, not tried with Narrator
-  - **Next:** the rest of the medium, low and performance tables in `docs/v2/AUDIT.md`: B19 and F10 (deleted clips), B22/C21/C47 (interface thread), B15/F23 (permissions), B29/F25 (releases without tests)
+- [x] Deleted clips (`db.rs`): `secure_delete` for the tables and the search index, and the log is emptied after delete, clear, edit and on exit. A library from an older version is written anew once (`deleted_wiped` in settings). Delete happens at once; Undo is kept in memory for 8 s (`delete_with_undo`), so quitting leaves it deleted
+  - Not covered: backups (also `backups/before-upgrade-*`) keep what they had, clips the history limit drops stay in the log until the next delete or exit, and what the disk itself keeps of erased files
+  - 100,000 clips, test build, plain / with password: delete one 6 / 10 ms, clear 1,000 1.6 / 1.8 s, the one-time wipe 3.2 / 4.4 s
+  - Checks: 181 Rust tests, `scripts/ui_check.py` 82. Not run in the real app
+  - **Next:** the rest of the medium, low and performance tables in `docs/v2/AUDIT.md`: B22/C21/C47 (interface thread), B15/F23 (permissions), B29/F25 (releases without tests)
 - [x] Search (`db.rs`): the popup walks `idx_items_best` instead of sorting every match. Library search ignores case in all languages (`has`, not LIKE) and no longer matches inside picture data. 174 Rust tests. Speed: `docs/v2/BENCHMARKS.md`
 
 Known limits of step 1: folders under `backups` are never deleted automatically, and restoring an encrypted backup through the UI is covered by backend tests only.

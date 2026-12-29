@@ -330,9 +330,26 @@ pub fn toggle_pin(db: State<'_, Arc<Database>>, id: i64) -> Result<bool, String>
     db.toggle_pin(id)
 }
 
+/// It is gone from the library file at once. `undo_delete_item` can bring it back for as long
+/// as the window offers Undo.
 #[tauri::command]
-pub fn delete_item(db: State<'_, Arc<Database>>, id: i64) -> Result<(), String> {
-    db.delete(id)
+pub async fn delete_item(db: State<'_, Arc<Database>>, id: i64) -> Result<(), String> {
+    let db = db.inner().clone();
+    blocking(move || {
+        let serial = db.delete_with_undo(id)?;
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(8));
+            db.forget_deleted(serial);
+        });
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn undo_delete_item(db: State<'_, Arc<Database>>, id: i64) -> Result<bool, String> {
+    let db = db.inner().clone();
+    blocking(move || db.undo_delete(id)).await
 }
 
 /// "Delete file": moves a clip's file to the Recycle Bin (recoverable), then drops the
@@ -412,7 +429,7 @@ fn move_to_recycle_bin(path: &std::path::Path) -> Result<(), String> {
     std::fs::remove_file(path).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clear_history(db: State<'_, Arc<Database>>) -> Result<(), String> {
     db.clear_unpinned()?;
     // So the next distinct copy is stored (monitor no longer treats OS clipboard as "already saved").

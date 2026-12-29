@@ -17,7 +17,7 @@ DIST = sys.argv[1] if len(sys.argv) > 1 else str(pathlib.Path(__file__).parent.p
 FAKE = r"""
 (() => {
   const callbacks = {}, listeners = {}, calls = [];
-  let next = 1, gifFails = false, searchDelay = 0;
+  let next = 1, gifFails = false, searchDelay = 0, deleteDelay = 0;
   const item = (id, type, text, pinned = false) => ({
     id, contentType: type, content: text, preview: text.slice(0, 120), isPinned: pinned,
     createdAt: new Date(Date.now() - id * 60000).toISOString(),
@@ -41,7 +41,10 @@ FAKE = r"""
     list_items: ({ category, query, limit }) => find(query).filter((i) => inTab(i, category)).slice(0, limit),
     search_clipboard: async ({ query, limit }) => { const found = find(query).slice(0, limit ?? 25); await sleep(searchDelay); return found; },
     category_counts: () => [["all", items.length], ["links", 70], ["text", 630]],
-    delete_item: ({ id }) => { items = items.filter((i) => i.id !== id); },
+    delete_item: async ({ id }) => { await sleep(deleteDelay); if (window.fake.failDelete) throw window.fake.failDelete;
+      window.fake.deleted = [items.find((i) => i.id === id), items]; items = items.filter((i) => i.id !== id); },
+    undo_delete_item: ({ id }) => { if (window.fake.tooLate || window.fake.deleted?.[0]?.id !== id) return false;
+      items = window.fake.deleted[1]; window.fake.deleted = null; return true; },
     get_settings: () => ({ directPasteEnabled: true, klipyApiKey: "x", ...options.settings }),
     update_settings: ({ settings }) => settings,
     update_vault_image: () => window.fake.original ?? "replaced",
@@ -70,7 +73,7 @@ FAKE = r"""
       title: `gif ${page}-${i}`, previewUrl: "data:,", gifUrl: "data:,", width: 200, height: 40 })) };
   };
   window.fake = {
-    calls, setSearchDelay: (ms) => (searchDelay = ms), failGifs: (on) => (gifFails = on),
+    calls, setSearchDelay: (ms) => (searchDelay = ms), setDeleteDelay: (ms) => (deleteDelay = ms), failGifs: (on) => (gifFails = on),
     count: (name) => calls.filter((c) => c.cmd.includes(name)).length,
     emit: (event, payload) => (listeners[event] ?? []).forEach((id) => callbacks[id]?.({ event, id, payload })),
   };
@@ -284,6 +287,36 @@ with sync_playwright() as p:
     page.wait_for_timeout(500)
     check("undo: the Links tab still shows only links",
           page.get_by_text("clip 2", exact=True).count() == 0 and page.get_by_text("example.com").count() > 0)
+    page.close()
+
+    # A deleted clip is gone at once, also from the other windows and after quitting
+    page = open_page()
+    shown = lambda: page.locator("[role=option] >> text=/^clip 3$/").count()
+    page.get_by_text("clip 3", exact=True).first.click()
+    page.evaluate("fake.setDeleteDelay(250)")
+    page.keyboard.press("Delete")
+    page.wait_for_timeout(60)
+    page.evaluate("fake.emit('library-changed', null)")
+    page.wait_for_timeout(120)
+    early = shown()
+    page.wait_for_timeout(300)
+    check("delete: the clip leaves the library right away", page.evaluate("fake.count('plugin') >= 0 && fake.calls.some(c => c.cmd === 'delete_item' && c.args.id === 3)"))
+    check("delete: a refresh meanwhile does not show it again", early == 0 and shown() == 0, [early, shown()])
+    page.get_by_text("Undo", exact=True).first.click()
+    page.wait_for_timeout(500)
+    check("undo: the clip is back and selected", shown() > 0 and page.locator("[role=option][aria-selected=true]").first.inner_text().startswith("clip 3"))
+    page.evaluate("fake.setDeleteDelay(0); fake.tooLate = true")
+    page.keyboard.press("Delete")
+    page.wait_for_timeout(200)
+    page.get_by_text("Undo", exact=True).first.click()
+    page.wait_for_timeout(300)
+    check("undo: says so when it is too late", page.get_by_text("too late", exact=False).count() > 0 and shown() == 0)
+    page.evaluate("fake.tooLate = false; fake.failDelete = 'database is busy'")
+    page.get_by_text("clip 4", exact=True).first.click()
+    page.keyboard.press("Delete")
+    page.wait_for_timeout(400)
+    check("delete: a clip that could not be deleted is shown again",
+          page.locator("[role=option] >> text=/^clip 4$/").count() > 0 and page.get_by_text("database is busy").count() > 0)
     page.close()
 
     # A clip that was only translated later must not steal the selection

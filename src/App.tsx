@@ -24,6 +24,7 @@ import {
   copyText,
   deleteItem,
   deleteItemFile,
+  undoDeleteItem,
   listItems,
   markTruncated,
   togglePin,
@@ -135,7 +136,7 @@ function countKeysFor(item: ClipboardItem): string[] {
   return keys;
 }
 
-/** Counts as they will read once `item` is gone: used while a delete waits on its Undo. */
+/** Counts as they will read once `item` is gone: used until the real numbers are in. */
 function countsWithout(counts: Record<string, number>, item: ClipboardItem): Record<string, number> {
   const next = { ...counts };
   for (const key of countKeysFor(item)) {
@@ -194,8 +195,8 @@ function App() {
   }));
   const [uiPreview, setUiPreview] = useState<UiPrefs | null>(null);
   const ui = uiPreview ?? settings.uiPrefs;
-  // Deleted rows wait here a few seconds so the toast can offer Undo
-  const pendingDeleteRef = useRef<{ id: number; timer: number; item?: ClipboardItem } | null>(null);
+  // Deleted here. An answer that was already on its way can still hold them
+  const deletedRef = useRef(new Set<number>());
   // The app Enter would paste into (null = nothing safe, Enter only copies)
   const [pasteTarget, setPasteTarget] = useState<PasteTarget | null>(null);
   const itemsRef = useRef(items);
@@ -230,11 +231,10 @@ function App() {
     const limit = limitRef.current;
     hasMoreRef.current = false; // nothing more to ask for until this answer is in
     try {
-      const pendingId = pendingDeleteRef.current?.id;
       const raw = await listItems(category, debouncedQuery, limit);
       if (seq !== refreshSeqRef.current) return;
       hasMoreRef.current = (raw?.length ?? 0) >= limit;
-      const data = (raw ?? []).filter((i) => i.id !== pendingId);
+      const data = (raw ?? []).filter((i) => !deletedRef.current.has(i.id));
       setItems(Array.isArray(data) ? data : []);
       // A new search starts on its top hit, so "type, Enter" copies what you see first
       const queryChanged = lastRefreshQueryRef.current !== debouncedQuery;
@@ -262,10 +262,7 @@ function App() {
 
   const refreshCounts = useCallback(async () => {
     try {
-      const fresh = await getCategoryCounts();
-      // A delete still inside its Undo window is already gone from the list: keep it out of the badges
-      const pending = pendingDeleteRef.current?.item;
-      setCounts(pending ? countsWithout(fresh, pending) : fresh);
+      setCounts(await getCategoryCounts());
     } catch (err) {
       console.error(err);
       loadFailedRef.current = true;
@@ -842,21 +839,6 @@ function App() {
   const handlePinRef = useRef(handlePin);
   handlePinRef.current = handlePin;
 
-  /** Run the delete that's waiting on its Undo window (or nothing). */
-  const commitPendingDelete = useCallback(() => {
-    const pending = pendingDeleteRef.current;
-    if (!pending) return;
-    window.clearTimeout(pending.timer);
-    pendingDeleteRef.current = null;
-    void deleteItem(pending.id)
-      .then(() => refreshCounts())
-      .catch((err) => {
-        setStatus(String(err), 2400, { tone: "error" });
-        void refreshRef.current();
-        void refreshCounts();
-      });
-  }, [refreshCounts, setStatus]);
-
   // Hidden for a while, the library is unloaded, unless something here would be lost
   const nothingOpen =
     view === "vault" && !capture && viewerId == null && !askForFfmpeg && !savingClip && !vaultUnlocking;
@@ -864,11 +846,7 @@ function App() {
     void libraryHasNothingOpen(nothingOpen).catch(console.error);
   }, [nothingOpen]);
 
-  // Don't drop a pending delete if the window reloads mid-countdown
-  useEffect(() => commitPendingDelete, [commitPendingDelete]);
-
   function handleDelete(id: number) {
-    commitPendingDelete();
     const list = settings.compactDock ? dockItems : items;
     const idx = list.findIndex((i) => i.id === id);
     let neighbor = list[idx + 1] ?? list[idx - 1] ?? null;
@@ -881,33 +859,45 @@ function App() {
     }
     setItems((prev) => prev.filter((i) => i.id !== id));
     setSelectedId((cur) => (cur === id ? neighbor?.id ?? null : cur));
-    const timer = window.setTimeout(commitPendingDelete, 5000);
     const removed = list[idx];
-    pendingDeleteRef.current = { id, timer, item: removed };
-    // The row is gone now, so the sidebar badges drop now too (not 5 s later, when it commits)
+    deletedRef.current.add(id);
     if (removed) setCounts((prev) => countsWithout(prev, removed));
+    const deleting = deleteItem(id);
+    deleting
+      .then(() => refreshCounts())
+      .catch((err) => {
+        deletedRef.current.delete(id);
+        setStatus(String(err), 2400, { tone: "error" });
+        void refreshRef.current();
+        void refreshCounts();
+      });
     const keepsFile = removed?.contentType === "video" || removed?.contentType === "gif";
     setStatus(keepsFile ? "Removed from library · file kept" : "Deleted", 5000, {
-      action: {
-        label: "Undo",
-        onClick: () => {
-          const pending = pendingDeleteRef.current;
-          if (!pending || pending.id !== id) return;
-          window.clearTimeout(pending.timer);
-          pendingDeleteRef.current = null;
-          setStatus(null);
-          void refreshCounts(); // the row is back: so are its counts
-          // You may have switched tab or searched since: refresh what is on screen now
-          const visible =
-            removed &&
-            itemMatchesCategory(removed, categoryRef.current) &&
-            itemMatchesSearch(removed, debouncedQueryRef.current);
-          void refreshRef.current().then(() => {
-            if (visible) setSelectedId(id);
-          });
-        },
-      },
+      action: { label: "Undo", onClick: () => void undoDelete(id, removed, deleting) },
     });
+  }
+
+  async function undoDelete(id: number, removed: ClipboardItem | undefined, deleting: Promise<void>) {
+    try {
+      setStatus(null);
+      await deleting;
+      if (!(await undoDeleteItem(id))) {
+        setStatus("It is too late to undo that", 2400, { tone: "error" });
+        return;
+      }
+    } catch (err) {
+      setStatus(String(err), 2400, { tone: "error" });
+      return;
+    }
+    deletedRef.current.delete(id);
+    void refreshCounts();
+    // You may have switched tab or searched since: refresh what is on screen now
+    const visible =
+      removed &&
+      itemMatchesCategory(removed, categoryRef.current) &&
+      itemMatchesSearch(removed, debouncedQueryRef.current);
+    await refreshRef.current();
+    if (visible) setSelectedId(id);
   }
 
   /** Clips/GIFs only: move the file to the Recycle Bin and drop the entry (after confirming). */
@@ -926,7 +916,6 @@ You can restore it from the Recycle Bin.`,
       { title: "Delete file", kind: "warning", okLabel: "Delete file", cancelLabel: "Cancel" }
     );
     if (!ok) return;
-    commitPendingDelete();
     // Unmount any <video> showing this file first, or WebView2 keeps it locked.
     if (viewerId === id) {
       const mi = mediaItems.findIndex((i) => i.id === id);
@@ -993,8 +982,7 @@ You can restore it from the Recycle Bin.`,
 
   async function handleClear() {
     try {
-      commitPendingDelete();
-      setViewerId(null);
+        setViewerId(null);
       setCapture(null);
       setQuery("");
       setItems([]);

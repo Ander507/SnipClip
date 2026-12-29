@@ -106,6 +106,7 @@ pub fn run() {
             commands::get_item,
             commands::toggle_pin,
             commands::delete_item,
+            commands::undo_delete_item,
             commands::clear_history,
             commands::copy_item,
             commands::open_url,
@@ -371,6 +372,10 @@ pub fn run() {
                     }
                 }
                 replay::stop();
+                // Clips the history limit removed
+                if let Some(db) = app.try_state::<Arc<Database>>() {
+                    db.wipe_log();
+                }
             }
         });
 }
