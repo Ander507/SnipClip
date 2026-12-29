@@ -511,7 +511,8 @@ struct RawFrame {
 /// Takes `fps` pictures per second of recorded time and hands them on until `stop`.
 ///
 /// When the receiver is behind, the picture is skipped rather than queued: queued pictures are
-/// tens of megabytes each. Returns why it ended early, if it did.
+/// tens of megabytes each. Only the last one always arrives, because the video ends with it.
+/// Returns why it ended early, if it did.
 fn pump_frames(
     mut capture: impl FnMut(&mut Vec<u8>) -> Result<(), String>,
     clock: &SharedClock,
@@ -521,6 +522,28 @@ fn pump_frames(
     recycled: mpsc::Receiver<Vec<u8>>,
     limit: Option<Duration>,
     max_outage: Duration,
+) -> Option<String> {
+    let mut skipped = None;
+    let ended = pump_until_the_end(
+        &mut capture, clock, fps, stop, &out, &recycled, limit, max_outage, &mut skipped,
+    );
+    if let Some(last) = skipped {
+        let _ = out.send(last);
+    }
+    ended
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pump_until_the_end(
+    capture: &mut impl FnMut(&mut Vec<u8>) -> Result<(), String>,
+    clock: &SharedClock,
+    fps: u32,
+    stop: &AtomicBool,
+    out: &mpsc::SyncSender<RawFrame>,
+    recycled: &mpsc::Receiver<Vec<u8>>,
+    limit: Option<Duration>,
+    max_outage: Duration,
+    skipped: &mut Option<RawFrame>,
 ) -> Option<String> {
     let at = |slot: u64| Duration::from_secs_f64(slot as f64 / fps as f64);
     let mut next = 0u64;
@@ -553,9 +576,11 @@ fn pump_frames(
             continue;
         }
         failing_since = None;
-        if let Err(mpsc::TrySendError::Disconnected(_)) = out.try_send(RawFrame { at: at(slot), bgra }) {
-            return None; // the writer already has the reason
-        }
+        *skipped = match out.try_send(RawFrame { at: at(slot), bgra }) {
+            Ok(()) => None,
+            Err(mpsc::TrySendError::Full(frame)) => Some(frame),
+            Err(mpsc::TrySendError::Disconnected(_)) => return None, // the writer has the reason
+        };
     }
     None
 }
@@ -1000,6 +1025,24 @@ mod tests {
 
     fn leftovers(dir: &Dir) -> usize {
         fs::read_dir(working_dir(&dir.0)).map(|d| d.count()).unwrap_or(0)
+    }
+
+    #[test]
+    fn a_busy_encoder_does_not_cost_the_end() {
+        let clock: SharedClock = Arc::new(Mutex::new(Some(RecordingClock::start(RecordFormat::Mp4))));
+        let stop = AtomicBool::new(false);
+        let (tx, rx) = mpsc::sync_channel(2);
+        let (_keep, recycled) = mpsc::channel();
+        let times: Vec<Duration> = thread::scope(|scope| {
+            scope.spawn(|| pump_frames(picture, &clock, 30, &stop, tx, recycled, None, Duration::from_secs(1)));
+            // nobody takes a picture until the recording is over
+            thread::sleep(Duration::from_millis(600));
+            stop.store(true, Ordering::SeqCst);
+            thread::sleep(Duration::from_millis(100));
+            rx.iter().map(|frame| frame.at).collect()
+        });
+        assert!(times.is_sorted() && *times.last().unwrap() > Duration::from_millis(400), "{times:?}");
+        assert!(times.len() <= 4, "skipped pictures must not pile up: {times:?}");
     }
 
     #[test]
