@@ -337,11 +337,13 @@ pub fn run() {
             }
             tauri::WindowEvent::Focused(_)
             | tauri::WindowEvent::Resized(_)
+            | tauri::WindowEvent::Moved(_)
             | tauri::WindowEvent::ScaleFactorChanged { .. } => {
                 if window.label() == "main" {
                     let visible = window.is_visible().unwrap_or(false)
                         && !window.is_minimized().unwrap_or(false);
                     clipboard::set_main_ui_visible(visible);
+                    library_window::placed(window.app_handle());
                 }
             }
             // Windows light/dark switch — re-resolve "system" mode and its Mica variant live

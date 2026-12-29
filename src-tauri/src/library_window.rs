@@ -43,6 +43,17 @@ impl Place {
     }
 }
 
+/// Minimized it has no place of its own, and maximized it keeps the size to go back to.
+fn remember(place: &mut Option<Place>, now: Place, minimized: bool) {
+    if minimized {
+        return;
+    }
+    *place = Some(match *place {
+        Some(before) if now.maximized => Place { width: before.width, height: before.height, ..now },
+        _ => now,
+    });
+}
+
 fn window(app: &AppHandle) -> Option<WebviewWindow> {
     if UNLOADED.load(Ordering::SeqCst) {
         return None;
@@ -92,6 +103,24 @@ fn show_now(app: &AppHandle) {
     }
 }
 
+/// Call when it was moved or resized.
+pub fn placed(app: &AppHandle) {
+    let Some(win) = window(app).filter(|w| w.is_visible().unwrap_or(false)) else {
+        return;
+    };
+    if let (Ok(at), Ok(size)) = (win.outer_position(), win.inner_size()) {
+        let now = Place {
+            x: at.x,
+            y: at.y,
+            width: size.width,
+            height: size.height,
+            maximized: win.is_maximized().unwrap_or(false),
+        };
+        let minimized = win.is_minimized().unwrap_or(false);
+        remember(&mut PLACE.lock(), now, minimized);
+    }
+}
+
 pub fn hide(app: &AppHandle) {
     WANTED.store(false, Ordering::SeqCst);
     let on_main = app.clone();
@@ -115,7 +144,9 @@ fn make_again(app: &AppHandle) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(20));
     }
     let win = build(app, false).map_err(|e| e.to_string())?;
-    if let Some(place) = *PLACE.lock() {
+    // copied out first: moving the window below calls `placed`, which needs the lock
+    let place = *PLACE.lock();
+    if let Some(place) = place {
         let screens: Vec<_> = win
             .available_monitors()
             .unwrap_or_default()
@@ -124,10 +155,9 @@ fn make_again(app: &AppHandle) -> Result<(), String> {
             .collect();
         if place.reachable(&screens) {
             let _ = win.set_position(PhysicalPosition::new(place.x, place.y));
+            let _ = win.set_size(PhysicalSize::new(place.width, place.height));
             if place.maximized {
                 let _ = win.maximize();
-            } else {
-                let _ = win.set_size(PhysicalSize::new(place.width, place.height));
             }
         }
     }
@@ -209,15 +239,6 @@ fn unload(app: &AppHandle) {
     {
         return;
     }
-    if let (Ok(at), Ok(size)) = (win.outer_position(), win.inner_size()) {
-        *PLACE.lock() = Some(Place {
-            x: at.x,
-            y: at.y,
-            width: size.width,
-            height: size.height,
-            maximized: win.is_maximized().unwrap_or(false),
-        });
-    }
     UNLOADED.store(true, Ordering::SeqCst);
     crate::windows_on_demand::forget(LABEL);
     if win.destroy().is_err() {
@@ -234,6 +255,21 @@ mod tests {
         assert!(can_unload(KEEP_HIDDEN, true));
         assert!(!can_unload(KEEP_HIDDEN - Duration::from_secs(1), true));
         assert!(!can_unload(KEEP_HIDDEN * 100, false), "an open edit is never thrown away");
+    }
+
+    #[test]
+    fn its_place_survives_minimizing_and_maximizing() {
+        let normal = Place { x: 300, y: 200, width: 1200, height: 800, maximized: false };
+        let mut place = None;
+        remember(&mut place, normal, false);
+        // Windows puts a minimized window at -32000 with the size of its title bar
+        remember(&mut place, Place { x: -32000, y: -32000, width: 144, height: 19, maximized: false }, true);
+        assert_eq!(place, Some(normal));
+        // on another screen: it comes back there, and at its own size once restored
+        remember(&mut place, Place { x: 2552, y: -8, width: 1936, height: 1056, maximized: true }, false);
+        assert_eq!(place, Some(Place { x: 2552, y: -8, width: 1200, height: 800, maximized: true }));
+        remember(&mut place, normal, false);
+        assert_eq!(place, Some(normal));
     }
 
     #[test]

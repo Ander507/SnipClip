@@ -55,6 +55,20 @@ Debug builds of `v2` just before and after the change, started with `--minimized
 - Not measured: memory after the popup or library has been used and hidden again.
 - Video editor in a new window: 0.55 s and 0.54 s from the command to the clip being ready (two runs).
 
+## Idle memory with the library unloaded (29 December 2026)
+
+Debug build, `--minimized`, test library, one run, with the debugging port open for the measurement.
+
+| State | Working set | Private working set | Processes |
+|---|---|---|---|
+| 90 s after a tray start, library never opened | 170 MB | 47 MB | 8 |
+| Library opened, then hidden for 1 minute | 173 MB | 55 MB | 9 |
+| Hidden for over 5 minutes, library unloaded | 211 MB | 58 MB | 8 |
+
+- Working set moves by itself, see above: it is higher here after unloading than before. Committed memory went from 300 to 251 MB.
+- Opening the unloaded library: window after 0.17 s, settings page drawn after 0.57 s.
+- The 60 MB target is not met by working set. What is left is the browser engine for the popup and the area picker.
+
 ## Search after walking clips best first (29 December 2026)
 
 `cargo test --lib search_speed -- --ignored --nocapture`, optimised build without link-time optimisation, 100,000 made-up text clips (about 28 MB), 40 runs each. Database time only, without the trip to the interface, so it is not directly comparable with the table above.
