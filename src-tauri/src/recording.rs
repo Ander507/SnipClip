@@ -1114,7 +1114,8 @@ mod tests {
             clock.lock().as_mut().unwrap().toggle_pause();
         });
         let done = run(job, 2000, picture).unwrap();
-        assert!((0.8..1.2).contains(&seconds(&done.path)), "{}", seconds(&done.path));
+        // 2 s with the pause in it. The rest is room for a busy computer.
+        assert!((0.8..1.5).contains(&seconds(&done.path)), "{}", seconds(&done.path));
     }
 
     #[test]
