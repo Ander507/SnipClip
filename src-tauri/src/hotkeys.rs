@@ -308,11 +308,10 @@ fn plan_best_effort(bindings: &[Binding]) -> (Vec<Planned>, Vec<String>) {
     (planned, failures)
 }
 
-fn registration_error(label: &str, accel: &str, e: impl std::fmt::Display) -> String {
-    format!(
-        "{label} hotkey {} is unavailable ({e}) - another app may be using it",
-        display_accelerator(&canonical_accelerator(accel))
-    )
+/// `_e` names the key in code, so it is only logged.
+fn registration_error(label: &str, accel: &str, _e: impl std::fmt::Display) -> String {
+    let key = display_accelerator(&canonical_accelerator(accel));
+    format!("{key} ({label}) may be in use by another app")
 }
 
 /// Registers each planned shortcut, continuing past failures; returns one message per failure.
@@ -523,6 +522,13 @@ fn settle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_taken_key_is_told_in_plain_words() {
+        let error = "HotKey already registered: HotKey { mods: Modifiers(CONTROL | SHIFT), key: KeyV, id: 1 }";
+        let told = registration_error("Toggle UI", "CommandOrControl+Shift+V", error);
+        assert_eq!(told, "Ctrl+Shift+V (Toggle UI) may be in use by another app");
+    }
 
     /// Registers like Windows does: a key another app holds is refused.
     fn settle_with_taken(new: &[Binding], old: &[Binding], taken: &str) -> (Settled, Vec<String>) {
