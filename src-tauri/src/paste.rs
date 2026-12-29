@@ -480,7 +480,7 @@ pub fn paste_into_previous(
         // let the OS hand focus back before we force the stored HWND
         thread::sleep(Duration::from_millis(45));
 
-        if let Err(e) = focus_hwnd(target) {
+        if let Err(e) = focus_on_main_thread(app, target) {
             let on_clipboard = first_staged || clipboard::ignore_own_writes(|| first.stage()).is_ok();
             restore_snipclip_surfaces(app, &hidden);
             return Err(focus_failure_message(&e, on_clipboard));
@@ -728,6 +728,18 @@ fn restore_snipclip_surfaces(app: &AppHandle, hidden: &HiddenSurfaces) {
     if hidden.main || !shown {
         crate::library_window::show(app);
     }
+}
+
+/// Windows hands over the focus most willingly when the thread that had it asks.
+#[cfg(windows)]
+fn focus_on_main_thread(app: &AppHandle, hwnd: windows::Win32::Foundation::HWND) -> Result<(), String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let raw = hwnd.0 as isize;
+    app.run_on_main_thread(move || {
+        let _ = tx.send(focus_hwnd(windows::Win32::Foundation::HWND(raw as *mut _)));
+    })
+    .map_err(|e| e.to_string())?;
+    rx.recv().map_err(|e| e.to_string())?
 }
 
 #[cfg(windows)]

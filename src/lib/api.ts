@@ -338,8 +338,13 @@ export function getSettings(): Promise<AppSettings> {
   return invoke("get_settings");
 }
 
+let lastSave: Promise<unknown> = Promise.resolve();
+
+/** One at a time, so the last change is the one that stays saved. */
 export function updateSettings(settings: AppSettings): Promise<AppSettings> {
-  return invoke("update_settings", { settings });
+  const save = lastSave.then(() => invoke<AppSettings>("update_settings", { settings }));
+  lastSave = save.catch(() => undefined);
+  return save;
 }
 
 export function getClipboardPaused(): Promise<boolean> {

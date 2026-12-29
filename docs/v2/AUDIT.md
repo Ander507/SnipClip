@@ -159,7 +159,7 @@ The full list is in the linked reports. These matter most for the V2 design:
 - **Fixed on `v2`** for the library file itself; backups keep the clips they were made with. **Deleted clips can be recovered** from the database file (B19), and a deleted item returns if the app quits within 5 seconds (F10).
 - **No database version number and no backup before migrations** (B20). Fixed on `v2`.
 - **Screenshots and recordings are stored twice** (B13), and repeating an identical screenshot fails (B14). Fixed on `v2`.
-- **Slow work runs on the interface thread** (B22, C21, C47).
+- **Fixed on `v2`**, not yet tried in the real app. **Slow work runs on the interface thread** (B22, C21, C47).
 - **No content security policy, and every window has every permission** (B15, F23). No way to exploit this was found.
 - **Partly fixed on `v2`** (popup, dropdowns, dialogs, selected clip and contrast; not checked with a real screen reader, and the emoji, symbol and GIF grids do not announce the selected one yet). **Accessibility:** the popup and dropdowns cannot be fully used from the keyboard (F15–F17), modals do not hold focus (F18), and some text fails WCAG AA contrast (F20).
 - **Partly fixed on `v2`:** replay now pauses below 1 GB free, but still writes as much. **Replay writes about 7.3 GB per hour** to the system drive at default settings, with no free-space check (C18, calculated).

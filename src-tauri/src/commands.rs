@@ -21,7 +21,7 @@ pub(crate) fn decode_image_data_url(data_url: &str) -> Result<Vec<u8>, String> {
     B64.decode(b64).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_items(
     db: State<'_, Arc<Database>>,
     category: Option<String>,
@@ -31,7 +31,7 @@ pub fn list_items(
     db.list(category.as_deref(), query.as_deref(), limit.unwrap_or(200))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn search_clipboard(
     db: State<'_, Arc<Database>>,
     query: String,
@@ -127,7 +127,7 @@ fn encode_thumbnail(data_url: &str, max_size: u32) -> Result<String, String> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn show_command_palette(app: AppHandle) -> Result<(), String> {
     crate::command_palette::show_command_palette(&app)
 }
@@ -137,7 +137,7 @@ pub fn hide_command_palette(app: AppHandle) -> Result<(), String> {
     crate::command_palette::hide_command_palette(&app)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn palette_copy_item(
     app: AppHandle,
     db: State<'_, Arc<Database>>,
@@ -148,7 +148,7 @@ pub fn palette_copy_item(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn paste_item(
     app: AppHandle,
     db: State<'_, Arc<Database>>,
@@ -161,14 +161,14 @@ pub fn paste_item(
 
 /// The app Enter would paste into (title, exe, short name), or None when nothing safe is
 /// tracked: the window is gone, hidden, one of ours, or the desktop / taskbar.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn paste_target_info(app: AppHandle) -> Option<crate::paste::PasteTargetInfo> {
     crate::paste::paste_target_info(&app)
 }
 
 /// Paste several clips at once — merged into one paste, or walked through
 /// form fields with Tab / Enter between them.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn paste_items(
     app: AppHandle,
     db: State<'_, Arc<Database>>,
@@ -234,7 +234,7 @@ pub async fn prepare_gif(app: AppHandle, url: String, slug: String) -> Result<St
 }
 
 /// Paste a cached GIF as a real file (CF_HDROP) into the previous app. Never touches the vault.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn paste_file(
     app: AppHandle,
     db: State<'_, Arc<Database>>,
@@ -251,7 +251,7 @@ pub fn paste_file(
 }
 
 /// Paste ad-hoc text (emoji / kaomoji / symbols) into the previous app. Never touches the vault.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn paste_text(
     app: AppHandle,
     db: State<'_, Arc<Database>>,
@@ -299,7 +299,7 @@ fn paste_unsaved(
 }
 
 /// Transform bar contents for a clip — content-aware hits first.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn transform_options(
     db: State<'_, Arc<Database>>,
     id: i64,
@@ -309,7 +309,7 @@ pub fn transform_options(
 }
 
 /// Live preview of a transform without touching the clipboard.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn transform_preview(
     db: State<'_, Arc<Database>>,
     id: i64,
@@ -319,13 +319,13 @@ pub fn transform_preview(
     crate::transform::apply(transform, &item.content)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_item(db: State<'_, Arc<Database>>, id: i64) -> Result<Option<ClipboardItem>, String> {
     // Full content - list / search / event payloads are capped, this is the by-id fetch.
     db.get(id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn toggle_pin(db: State<'_, Arc<Database>>, id: i64) -> Result<bool, String> {
     db.toggle_pin(id)
 }
@@ -467,7 +467,7 @@ fn load_full_item(db: &Database, id: i64) -> Result<ClipboardItem, String> {
     db.get(id)?.ok_or_else(|| "item not found".to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn copy_item(db: State<'_, Arc<Database>>, id: i64) -> Result<(), String> {
     let item = load_full_item(&db, id)?;
     clipboard::ignore_own_writes(|| copy_item_to_clipboard(&item))
@@ -492,13 +492,13 @@ fn normalize_open_url(raw: &str) -> Result<String, String> {
     Err("invalid url".into())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn open_url(url: String) -> Result<(), String> {
     let href = normalize_open_url(&url)?;
     open::that(&href).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_clipboard_item(
     db: State<'_, Arc<Database>>,
     id: i64,
@@ -508,7 +508,7 @@ pub fn update_clipboard_item(
     db.update_text_content(id, &content).map(|item| item.for_event())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn capture_screen() -> Result<CaptureResult, String> {
     snip::capture_primary_monitor()
 }
@@ -600,17 +600,17 @@ pub async fn capture_region_ocr(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_snip(data_url: String, path: String) -> Result<(), String> {
     snip::save_png_data_url(&data_url, &path)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn copy_image(data_url: String) -> Result<(), String> {
     clipboard::ignore_own_writes(|| clipboard::write_image_to_clipboard(&data_url))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_snip_to_vault(
     db: State<'_, Arc<Database>>,
     data_url: String,
@@ -735,8 +735,20 @@ pub fn end_snip_session(app: &AppHandle, restore_main: bool) -> Result<(), Strin
     Ok(())
 }
 
+/// [`begin_snip`] for shortcuts and the tray, which run on the main thread.
+pub fn begin_snip_in_background(app: &AppHandle, mode: Option<String>) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = begin_snip(app, mode) {
+            eprintln!("area picker failed: {e}");
+        }
+    });
+}
+
 /// Instant show/focus of the preloaded translucent snipper — covers all monitors.
-#[tauri::command]
+///
+/// Not for the main thread: a screen without a picker window yet gets one made here.
+#[tauri::command(async)]
 pub fn begin_snip(app: AppHandle, mode: Option<String>) -> Result<(), String> {
     // the record hotkey starts and stops
     if overlay_mode(mode.clone()) == "record" && crate::recording::is_active() {
@@ -761,7 +773,7 @@ fn asked_for_ffmpeg(app: &AppHandle) -> bool {
     true
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ffmpeg_status() -> crate::ffmpeg::Status {
     crate::ffmpeg::status()
 }
@@ -839,7 +851,10 @@ pub fn run_action(app: &AppHandle, action: Action) {
     let done = match action {
         Action::Show => show_main_window(app.clone()),
         Action::Popup => crate::command_palette::toggle_command_palette(app),
-        Action::Snip => begin_snip(app.clone(), None),
+        Action::Snip => {
+            begin_snip_in_background(app, None);
+            Ok(())
+        }
     };
     if let Err(e) = done {
         eprintln!("{action:?} failed: {e}");
@@ -870,7 +885,7 @@ fn overlay_mode(mode: Option<String>) -> &'static str {
 }
 
 /// Wait silently, then open the snipper — no extra keystrokes near the target app.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delayed_snip(app: AppHandle, delay_ms: u32) -> Result<(), String> {
     // adding a 3-second delay function so the user can grab the buffer without touching the keyboard
     let delay = delay_ms.clamp(500, 30_000);
@@ -880,13 +895,9 @@ pub fn delayed_snip(app: AppHandle, delay_ms: u32) -> Result<(), String> {
 
     library_window::hide(&app);
 
-    let app_handle = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(delay as u64));
-        let inner = app_handle.clone();
-        let _ = app_handle.run_on_main_thread(move || {
-            let _ = open_snipper(&inner, "snip");
-        });
+        let _ = open_snipper(&app, "snip");
     });
     Ok(())
 }
@@ -924,6 +935,10 @@ fn ensure_snipper_window(app: &AppHandle, label: &str) -> Result<tauri::WebviewW
 fn show_snipper_overlay(app: &AppHandle, mode: &str) -> Result<(), String> {
     use tauri::{Emitter, Position, Size};
     use tauri::{PhysicalPosition, PhysicalSize};
+
+    // A second press meanwhile would make the same window twice
+    static OPENING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _opening = OPENING.lock();
 
     // Hide vault so it doesn't sit under the translucent overlay
     library_window::hide(app);
@@ -1006,7 +1021,7 @@ pub fn close_snipper(app: AppHandle, restore_main: Option<bool>) -> Result<(), S
     end_snip_session(&app, restore_main.unwrap_or(true))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_settings(app: AppHandle, db: State<'_, Arc<Database>>) -> Result<AppSettings, String> {
     let mut settings = db.get_settings()?;
     #[cfg(desktop)]
@@ -1026,13 +1041,16 @@ pub fn get_settings(app: AppHandle, db: State<'_, Arc<Database>>) -> Result<AppS
     Ok(settings)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_settings(
     app: AppHandle,
     db: State<'_, Arc<Database>>,
     _hotkeys: State<'_, Arc<HotkeyState>>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
+    // One at a time: each compares with what was saved before it
+    static SAVING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _saving = SAVING.lock();
     if db.is_locked() {
         return Err(crate::password::LOCKED.into());
     }
@@ -1066,9 +1084,9 @@ pub fn update_settings(
     }
     db.save_settings(&settings)?;
     {
-        // Restarting ffmpeg can take a second (encoder probe) — keep it off the IPC thread.
-        let replay_settings = settings.clone();
-        std::thread::spawn(move || crate::replay::apply_settings(&replay_settings));
+        // Stopping ffmpeg can take a second, and saving should not wait for it.
+        let db = db.inner().clone();
+        std::thread::spawn(move || crate::replay::apply_latest(|| db.get_settings().ok()));
     }
     if settings.max_history < previous.max_history {
         // Shrinking the cap should drop overflow now, not only on the next insert
@@ -1116,7 +1134,7 @@ pub fn update_settings(
 }
 
 /// Spec alias — same as `update_settings`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_hotkeys(
     app: AppHandle,
     db: State<'_, Arc<Database>>,
@@ -1145,13 +1163,13 @@ pub fn toggle_clipboard_paused(app: AppHandle) -> bool {
     state
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_running_apps() -> Vec<String> {
     apps::list_running_apps()
 }
 
 /// Per-category counts for the sidebar (all / text / images / screenshots / videos / links / pinned).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn category_counts(db: State<'_, Arc<Database>>) -> Result<Vec<(String, i64)>, String> {
     db.category_counts()
 }
@@ -1193,12 +1211,12 @@ pub async fn prepare_vault_import(
 }
 
 /// Apply the prepared backup on the next start.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn confirm_vault_import(app: AppHandle) -> Result<(), String> {
     backup::confirm_import(&app_data_dir(&app)?)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cancel_vault_import(app: AppHandle) -> Result<(), String> {
     backup::cancel_import(&app_data_dir(&app)?);
     Ok(())
@@ -1253,7 +1271,7 @@ pub async fn run_ocr(data_url: String) -> Result<String, String> {
         .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn copy_text(text: String) -> Result<(), String> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -1285,7 +1303,7 @@ fn read_vault_status(app_data: &Path, db: &Database) -> Result<VaultStatus, Stri
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn vault_status(
     app: AppHandle,
     db: State<'_, Arc<Database>>,
@@ -1352,7 +1370,7 @@ pub struct FinalizeScreenshotResult {
     pub item: ClipboardItem,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn finalize_screenshot(
     app: AppHandle,
     db: State<'_, Arc<Database>>,
@@ -1449,7 +1467,7 @@ pub fn request_recorder_stop(app: &AppHandle) {
     let _ = app.emit("recorder-request-stop", ());
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn pause_region_recording() -> Result<bool, String> {
     crate::recording::pause_region_recording()
 }
@@ -1583,7 +1601,7 @@ pub async fn process_video_clip(
     .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_processed_recording(
     app: AppHandle,
     db: State<'_, Arc<Database>>,
@@ -1745,17 +1763,17 @@ pub fn hide_recorder_bar(app: AppHandle) -> Result<(), String> {
     crate::recorder_bar::hide_recorder_bar(&app)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn is_ocr_available() -> bool {
     crate::ocr::is_available()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_theme_packs(app: AppHandle) -> Result<Vec<crate::themes::ThemePack>, String> {
     crate::themes::list_theme_packs(&app)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_theme_pack(
     app: AppHandle,
     pack: crate::themes::ThemePack,
@@ -1763,29 +1781,29 @@ pub fn save_theme_pack(
     crate::themes::save_theme_pack(&app, pack)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_theme_pack(app: AppHandle, id: String) -> Result<(), String> {
     crate::themes::delete_theme_pack(&app, &id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_theme_pack(app: AppHandle, id: String) -> Result<String, String> {
     crate::themes::export_theme_pack_json(&app, &id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn import_theme_pack(app: AppHandle, json: String) -> Result<crate::themes::ThemePack, String> {
     crate::themes::import_theme_pack_json(&app, &json)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_image_as_data_url(path: String) -> Result<String, String> {
     crate::themes::read_image_path_as_data_url(&path)
 }
 
 // ---------------------------------------------------------------- instant replay
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn replay_status() -> crate::replay::ReplayStatus {
     crate::replay::status()
 }
@@ -1892,6 +1910,55 @@ mod tests {
         std::fs::write(&path, b"snipclip recycle bin test").unwrap();
         super::move_to_recycle_bin(&path).unwrap();
         assert!(!path.exists(), "file should have left its folder");
+    }
+}
+
+#[cfg(test)]
+mod thread_tests {
+    /// Tauri runs a plain `fn` command on the thread that draws every window, so whatever it
+    /// waits for freezes them all. These only touch windows or a value in memory.
+    const QUICK: &[&str] = &[
+        "hide_command_palette",
+        "toggle_main_window",
+        "show_main_window",
+        "hide_main_window",
+        "hide_snipper",
+        "close_snipper",
+        "close_screenshot_popup",
+        "close_video_editor",
+        "video_editor_ready",
+        "recorder_bar_ready",
+        "hide_recorder_bar",
+        "window_ready",
+        "open_in_library",
+        "library_has_nothing_open",
+        "take_startup_notice",
+        "cancel_ffmpeg_download",
+        "get_clipboard_paused",
+        "set_clipboard_paused",
+        "toggle_clipboard_paused",
+    ];
+
+    #[test]
+    fn nothing_slow_runs_on_the_thread_that_draws_the_windows() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let (mut seen, mut slow) = (0, Vec::new());
+        for file in std::fs::read_dir(src).unwrap() {
+            let path = file.unwrap().path();
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            for part in text.split("\n#[tauri::command").skip(1) {
+                let (attribute, rest) = part.split_once(']').unwrap();
+                let line = rest.lines().find(|l| l.starts_with("pub ")).unwrap();
+                seen += 1;
+                let Some(name) = line.strip_prefix("pub fn ") else { continue };
+                let name = name.split(['(', '<']).next().unwrap().to_string();
+                if attribute != "(async)" && !QUICK.contains(&name.as_str()) {
+                    slow.push(name);
+                }
+            }
+        }
+        assert!(seen > 80, "the test looks in the wrong place: {seen}");
+        assert!(slow.is_empty(), "make these async or add them to QUICK: {slow:?}");
     }
 }
 

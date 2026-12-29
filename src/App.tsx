@@ -217,6 +217,7 @@ function App() {
 
   // Bumped per refresh so a slow older listItems() can't overwrite newer results.
   const refreshSeqRef = useRef(0);
+  const countsSeqRef = useRef(0);
   // How much of the current tab is loaded; grows as you scroll, starts over per tab and search.
   const listKeyRef = useRef("");
   const limitRef = useRef(PAGE_SIZE);
@@ -261,8 +262,10 @@ function App() {
   }, []);
 
   const refreshCounts = useCallback(async () => {
+    const seq = ++countsSeqRef.current;
     try {
-      setCounts(await getCategoryCounts());
+      const fresh = await getCategoryCounts();
+      if (seq === countsSeqRef.current) setCounts(fresh);
     } catch (err) {
       console.error(err);
       loadFailedRef.current = true;

@@ -449,10 +449,10 @@ pub fn install_plugin(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>>
                     if snip_delay_enabled && snip_delay_ms > 0 {
                         let _ = crate::commands::delayed_snip(app.clone(), snip_delay_ms);
                     } else {
-                        let _ = crate::commands::begin_snip(app.clone(), None);
+                        crate::commands::begin_snip_in_background(app, None);
                     }
                 } else if record.as_ref().is_some_and(|r| *shortcut == *r) {
-                    let _ = crate::commands::begin_snip(app.clone(), Some("record".into()));
+                    crate::commands::begin_snip_in_background(app, Some("record".into()));
                 } else if dock.as_ref().is_some_and(|d| *shortcut == *d) {
                     // Same floating Win+V-style clipboard panel as Alt+C
                     let _ = crate::command_palette::toggle_command_palette(app);

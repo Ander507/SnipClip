@@ -308,6 +308,27 @@ mod monitor_tests {
     use super::*;
 
     #[test]
+    fn two_pastes_never_mix() {
+        use std::sync::atomic::AtomicU32;
+        let (inside, most) = (AtomicU32::new(0), AtomicU32::new(0));
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    // a paste writes each of its clips from within
+                    ignore_own_writes(|| {
+                        ignore_own_writes(|| {
+                            most.fetch_max(inside.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                            std::thread::sleep(Duration::from_millis(20));
+                            inside.fetch_sub(1, Ordering::SeqCst);
+                        })
+                    })
+                });
+            }
+        });
+        assert_eq!(most.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn one_copy_reported_twice_is_stored_once() {
         let mut seen = Seen::default();
         let t = Instant::now();
@@ -645,7 +666,12 @@ mod clipboard_seq {
 /// Run a SnipClip-originated clipboard write and mark its result as already seen.
 /// The time-based suppression alone only delays it: once it ends the monitor would vault our
 /// own write (e.g. a pasted GIF's path).
+///
+/// One at a time, or two pastes in a row would mix. Never call it on the main thread: a paste
+/// waits for that thread.
 pub fn ignore_own_writes<T>(write: impl FnOnce() -> T) -> T {
+    static WRITING: parking_lot::ReentrantMutex<()> = parking_lot::ReentrantMutex::new(());
+    let _writing = WRITING.lock();
     let before = clipboard_seq::current();
     let out = write();
     if clipboard_seq::current() != before {

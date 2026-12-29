@@ -49,9 +49,9 @@ fn snapshot() -> AppStatus {
     }
 }
 
-/// Polled about once a second by the main window while it is visible. `replay::status()` takes
-/// the replay lock (held while a replay restart joins ffmpeg), so this runs off the main thread
-/// rather than as a plain sync command, which Tauri would run on the UI thread.
+/// Polled about once a second by the main window while it is visible. `replay::status()` lists
+/// the recorded files, so this runs off the main thread rather than as a plain sync command,
+/// which Tauri would run on the UI thread.
 #[tauri::command]
 pub async fn app_status() -> Result<AppStatus, String> {
     tauri::async_runtime::spawn_blocking(snapshot)

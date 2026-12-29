@@ -30,7 +30,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -197,7 +197,10 @@ struct Replay {
     supervisor: Option<JoinHandle<()>>,
 }
 
+/// Only ever locked for a moment, so [`status`] can be asked for at any time.
 static REPLAY: Mutex<Option<Replay>> = Mutex::new(None);
+/// Held while replay is started, stopped or restarted, which can take seconds.
+static CHANGING: Mutex<()> = Mutex::new(());
 
 pub fn replay_dir() -> PathBuf {
     std::env::temp_dir().join("snipclip-replay")
@@ -207,25 +210,32 @@ pub fn replay_dir() -> PathBuf {
 
 /// Start, restart or stop the buffer to match settings. Cheap when nothing changed.
 pub fn apply_settings(settings: &AppSettings) {
-    let want = settings.replay_enabled.then(|| ReplayConfig::from_settings(settings));
-    let mut guard = REPLAY.lock();
-    if let (Some(cur), Some(next)) = (guard.as_ref(), want.as_ref()) {
-        if cur.config == *next {
-            return;
-        }
+    apply_latest(|| Some(settings.clone()));
+}
+
+/// Reads the settings when it is their turn, so of two quick changes the last one counts.
+pub fn apply_latest(settings: impl FnOnce() -> Option<AppSettings>) {
+    let _changing = CHANGING.lock();
+    let Some(settings) = settings() else {
+        return;
+    };
+    let want = settings.replay_enabled.then(|| ReplayConfig::from_settings(&settings));
+    if want.is_some() && REPLAY.lock().as_ref().map(|r| &r.config) == want.as_ref() {
+        return;
     }
-    if let Some(old) = guard.take() {
-        shutdown(old);
-    }
-    if let Some(config) = want {
-        *guard = Some(start(config));
-    }
+    shutdown();
+    let next = want.map(start);
+    *REPLAY.lock() = next;
 }
 
 pub fn stop() {
-    if let Some(old) = REPLAY.lock().take() {
-        shutdown(old);
+    // Told before waiting for a change that may be going on
+    if let Some(r) = REPLAY.lock().as_ref() {
+        r.shared.stop.store(true, Ordering::SeqCst);
     }
+    let _changing = CHANGING.lock();
+    shutdown();
+    *REPLAY.lock() = None;
 }
 
 pub fn is_saving() -> bool {
@@ -260,8 +270,8 @@ pub fn status() -> ReplayStatus {
 /// Removes footage a crash left behind. Minutes of screen contents stayed on disk until replay
 /// was next switched on. Only for when replay is off; [`start`] does the same itself.
 pub fn clear_leftovers() {
-    let guard = REPLAY.lock();
-    if guard.is_none() {
+    let _changing = CHANGING.lock();
+    if REPLAY.lock().is_none() {
         clear_segments(&replay_dir());
         let _ = fs::remove_dir_all(replay_dir().join(SAVE_TMP_DIR));
     }
@@ -302,14 +312,19 @@ fn start(config: ReplayConfig) -> Replay {
     }
 }
 
-fn shutdown(mut replay: Replay) {
-    replay.shared.stop.store(true, Ordering::SeqCst);
-    if let Some(join) = replay.supervisor.take() {
+fn shutdown() {
+    let (shared, dir, supervisor) = match REPLAY.lock().as_mut() {
+        Some(r) => (r.shared.clone(), r.dir.clone(), r.supervisor.take()),
+        None => return,
+    };
+    shared.stop.store(true, Ordering::SeqCst);
+    if let Some(join) = supervisor {
         let _ = join.join();
     }
-    // A save may still be reading segments; it removes nothing, so only skip if busy.
-    if !replay.shared.saving.load(Ordering::SeqCst) {
-        clear_segments(&replay.dir);
+    // A save may still be reading segments, or start now; it removes nothing, so only skip if busy.
+    let _gate = shared.gate.lock();
+    if !shared.saving.load(Ordering::SeqCst) {
+        clear_segments(&dir);
     }
 }
 
@@ -816,6 +831,30 @@ fn encoder_args(config: &ReplayConfig, encoder: &str) -> Vec<String> {
     args
 }
 
+/// A test recording takes a second or two. One that hangs counts as failed, and stopping replay
+/// doesn't wait for it.
+const PROBE_LIMIT: Duration = Duration::from_secs(20);
+
+fn succeeds(cmd: &mut Command, stop: &AtomicBool, limit: Duration) -> bool {
+    let Ok(mut child) = cmd.spawn() else {
+        return false;
+    };
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if !stop.load(Ordering::SeqCst) && started.elapsed() < limit => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
 fn probe_pipeline(
     ffmpeg: &Path,
     config: &ReplayConfig,
@@ -847,15 +886,9 @@ fn probe_pipeline(
         args.extend(["-frames:v".into(), "3".into()]);
         args.extend(encoder_args(config, p.encoder));
         args.extend(["-f".into(), "null".into(), "-".into()]);
-        let ok = ffmpeg_command(ffmpeg)
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if ok {
+        let mut cmd = ffmpeg_command(ffmpeg);
+        cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        if succeeds(&mut cmd, stop, PROBE_LIMIT) {
             return Some(p);
         }
     }
@@ -1279,6 +1312,49 @@ fn write_clip(
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicU64;
+
+    #[test]
+    fn asking_for_the_status_never_waits_for_a_restart() {
+        let config = ReplayConfig::from_settings(&AppSettings::default());
+        let shared = Arc::new(Shared::new(&config));
+        let dir = std::env::temp_dir().join(format!("snipclip-replay-wait-{}", std::process::id()));
+        // like a supervisor that is in the middle of something
+        let supervisor = Some(thread::spawn(|| thread::sleep(Duration::from_millis(800))));
+        *REPLAY.lock() = Some(Replay { config, dir, shared, supervisor });
+        let stopping = thread::spawn(stop);
+        thread::sleep(Duration::from_millis(100));
+        let start = Instant::now();
+        let during = status();
+        let saving = is_saving();
+        assert!(start.elapsed() < Duration::from_millis(100), "waited {:?}", start.elapsed());
+        assert!(during.enabled && !saving);
+        stopping.join().unwrap();
+        assert!(!status().enabled);
+    }
+
+    #[test]
+    fn a_test_recording_ends_when_replay_is_stopped_or_it_hangs() {
+        let hangs = || {
+            #[cfg(windows)]
+            let (exe, args) = ("ping", ["-n", "20", "127.0.0.1"]);
+            #[cfg(not(windows))]
+            let (exe, args) = ("sleep", ["20"]);
+            let mut cmd = ffmpeg_command(exe);
+            cmd.args(args).stdout(Stdio::null());
+            cmd
+        };
+        let start = Instant::now();
+        let stop = AtomicBool::new(false);
+        assert!(!succeeds(&mut hangs(), &stop, Duration::from_millis(300)));
+        thread::scope(|s| {
+            s.spawn(|| {
+                thread::sleep(Duration::from_millis(300));
+                stop.store(true, Ordering::SeqCst);
+            });
+            assert!(!succeeds(&mut hangs(), &stop, Duration::from_secs(60)));
+        });
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    }
 
     #[test]
     fn segment_names_roundtrip() {

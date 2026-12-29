@@ -76,7 +76,12 @@
   - Not covered: backups (also `backups/before-upgrade-*`) keep what they had, clips the history limit drops stay in the log until the next delete or exit, and what the disk itself keeps of erased files
   - 100,000 clips, test build, plain / with password: delete one 6 / 10 ms, clear 1,000 1.6 / 1.8 s, the one-time wipe 3.2 / 4.4 s
   - Checks: 181 Rust tests, `scripts/ui_check.py` 82. Not run in the real app
-  - **Next:** the rest of the medium, low and performance tables in `docs/v2/AUDIT.md`: B22/C21/C47 (interface thread), B15/F23 (permissions), B29/F25 (releases without tests)
+- [x] Freezes: 43 commands that read the library, clipboard, disk or other apps no longer run on the thread that draws the windows. A Rust test (`thread_tests`) fails if a new slow one is added there
+  - Own clipboard writes and pastes go one at a time (`ignore_own_writes`), settings are saved in order, late counts are dropped. Taking the focus for a paste still happens on the main thread
+  - Replay: `status()` never waits for a restart; a test recording ends when replay stops, or after 20 s. The area picker is opened off the main thread, because a second screen's window is made then
+  - Not changed: everything still shares one library connection, so a search can wait for a big write, but nothing freezes meanwhile
+  - Checks: 185 Rust tests, `scripts/ui_check.py` 84. **Not run in the real app:** try paste (one, several, type-out), the area picker on both screens by shortcut, tray and button, and changing replay settings
+  - **Next:** the rest of the medium, low and performance tables in `docs/v2/AUDIT.md`: B15/F23 (permissions), B29/F25 (releases without tests)
 - [x] Search (`db.rs`): the popup walks `idx_items_best` instead of sorting every match. Library search ignores case in all languages (`has`, not LIKE) and no longer matches inside picture data. 174 Rust tests. Speed: `docs/v2/BENCHMARKS.md`
 
 Known limits of step 1: folders under `backups` are never deleted automatically, and restoring an encrypted backup through the UI is covered by backend tests only.

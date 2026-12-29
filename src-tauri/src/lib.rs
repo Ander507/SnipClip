@@ -302,7 +302,7 @@ pub fn run() {
                         let _ = commands::show_main_window(app.clone());
                     }
                     "snip" => {
-                        let _ = commands::begin_snip(app.clone(), None);
+                        commands::begin_snip_in_background(app, None);
                     }
                     "quit" => {
                         clipboard::stop_monitor();
@@ -350,12 +350,14 @@ pub fn run() {
             // Windows light/dark switch — re-resolve "system" mode and its Mica variant live
             tauri::WindowEvent::ThemeChanged(_) => {
                 if window.label() == "main" {
-                    let app = window.app_handle();
-                    if let Some(db) = app.try_state::<Arc<Database>>() {
-                        if let Ok(settings) = db.get_settings() {
-                            themes::sync_window_backgrounds(app, &settings);
+                    let app = window.app_handle().clone();
+                    // The library may be busy
+                    std::thread::spawn(move || {
+                        let db = app.try_state::<Arc<Database>>();
+                        if let Some(Ok(settings)) = db.map(|db| db.get_settings()) {
+                            themes::sync_window_backgrounds(&app, &settings);
                         }
-                    }
+                    });
                 }
             }
             _ => {}

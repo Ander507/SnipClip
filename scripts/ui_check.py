@@ -17,7 +17,7 @@ DIST = sys.argv[1] if len(sys.argv) > 1 else str(pathlib.Path(__file__).parent.p
 FAKE = r"""
 (() => {
   const callbacks = {}, listeners = {}, calls = [];
-  let next = 1, gifFails = false, searchDelay = 0, deleteDelay = 0;
+  let next = 1, gifFails = false, searchDelay = 0, deleteDelay = 0, settingsDelays = [], countDelays = [];
   const item = (id, type, text, pinned = false) => ({
     id, contentType: type, content: text, preview: text.slice(0, 120), isPinned: pinned,
     createdAt: new Date(Date.now() - id * 60000).toISOString(),
@@ -40,13 +40,15 @@ FAKE = r"""
   const commands = {
     list_items: ({ category, query, limit }) => find(query).filter((i) => inTab(i, category)).slice(0, limit),
     search_clipboard: async ({ query, limit }) => { const found = find(query).slice(0, limit ?? 25); await sleep(searchDelay); return found; },
-    category_counts: () => [["all", items.length], ["links", 70], ["text", 630]],
+    category_counts: async () => { const n = items.length; await sleep(countDelays.shift() ?? 0);
+      return [["all", n], ["links", 70], ["text", 630]]; },
     delete_item: async ({ id }) => { await sleep(deleteDelay); if (window.fake.failDelete) throw window.fake.failDelete;
       window.fake.deleted = [items.find((i) => i.id === id), items]; items = items.filter((i) => i.id !== id); },
     undo_delete_item: ({ id }) => { if (window.fake.tooLate || window.fake.deleted?.[0]?.id !== id) return false;
       items = window.fake.deleted[1]; window.fake.deleted = null; return true; },
     get_settings: () => ({ directPasteEnabled: true, klipyApiKey: "x", ...options.settings }),
-    update_settings: ({ settings }) => settings,
+    update_settings: async ({ settings }) => { const wait = settingsDelays.shift() ?? 0;
+      if (wait) await sleep(wait); window.fake.saved = settings; return settings; },
     update_vault_image: () => window.fake.original ?? "replaced",
     get_item: ({ id }) => { const it = items.find((i) => i.id === id); return it && { ...it, contentTruncated: false,
       content: it.contentTruncated ? it.content + "THE END" : it.content }; },
@@ -73,7 +75,7 @@ FAKE = r"""
       title: `gif ${page}-${i}`, previewUrl: "data:,", gifUrl: "data:,", width: 200, height: 40 })) };
   };
   window.fake = {
-    calls, setSearchDelay: (ms) => (searchDelay = ms), setDeleteDelay: (ms) => (deleteDelay = ms), failGifs: (on) => (gifFails = on),
+    calls, setSettingsDelays: (ms) => (settingsDelays = ms), setCountDelays: (ms) => (countDelays = ms), setSearchDelay: (ms) => (searchDelay = ms), setDeleteDelay: (ms) => (deleteDelay = ms), failGifs: (on) => (gifFails = on),
     count: (name) => calls.filter((c) => c.cmd.includes(name)).length,
     emit: (event, payload) => (listeners[event] ?? []).forEach((id) => callbacks[id]?.({ event, id, payload })),
   };
@@ -317,6 +319,27 @@ with sync_playwright() as p:
     page.wait_for_timeout(400)
     check("delete: a clip that could not be deleted is shown again",
           page.locator("[role=option] >> text=/^clip 4$/").count() > 0 and page.get_by_text("database is busy").count() > 0)
+    page.close()
+
+    # The backend answers on several threads, so a slow answer can come after a newer one
+    page = open_page(mixed=True)
+    page.evaluate("fake.setSettingsDelays([400, 0])")
+    page.get_by_role("button", name="Wall view").click()
+    page.wait_for_timeout(60)
+    page.get_by_role("button", name="Timeline view").click()
+    page.wait_for_timeout(800)
+    saved = page.evaluate("fake.saved?.uiPrefs.libraryView")
+    check("settings: the last choice is what is saved", saved == "timeline", saved)
+    page.close()
+    page = open_page()
+    page.evaluate("fake.setCountDelays([500, 0])")
+    page.evaluate("fake.emit('library-changed', null)")
+    page.wait_for_timeout(100)
+    page.get_by_text("clip 3", exact=True).first.click()
+    page.keyboard.press("Delete")
+    page.wait_for_timeout(900)
+    side = page.locator("span.font-medium > span.tabular-nums").first.inner_text()
+    check("counts: a late answer does not replace a newer one", side == "699", side)
     page.close()
 
     # A clip that was only translated later must not steal the selection
