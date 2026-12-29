@@ -11,11 +11,22 @@ pub const FRAME_BYTES: usize = 8; // f32 stereo
 /// Where samples come from. A trait only so the pacing below can be tested without a sound card.
 pub trait Samples {
     fn read(&mut self, out: &mut Vec<u8>) -> Result<(), String>;
+
+    /// Whether the computer now plays its sound somewhere else.
+    fn left_behind(&self) -> bool {
+        false
+    }
 }
 
 impl Samples for AudioSource {
     fn read(&mut self, out: &mut Vec<u8>) -> Result<(), String> {
         self.read_into(out)
+    }
+
+    #[cfg(windows)]
+    fn left_behind(&self) -> bool {
+        // no device at all is not a new one
+        Self::default_device().and_then(|d| d.get_id().ok()).is_some_and(|id| id != self.device)
     }
 }
 
@@ -23,8 +34,8 @@ impl Samples for AudioSource {
 /// while recording is paused; sound played then is thrown away.
 ///
 /// Loopback delivers nothing while the system is silent, so gaps are filled with silence. If the
-/// device fails (unplugged, default changed) silence continues and the new device is picked up
-/// within two seconds, where a recording used to be lost.
+/// device fails (unplugged) silence continues and the next one is picked up within two seconds.
+/// When the computer moves its sound to another device, this follows within a second.
 ///
 /// Only fails when `sink` does.
 pub fn pump<S: Samples>(
@@ -36,6 +47,7 @@ pub fn pump<S: Samples>(
     let mut written: u64 = 0; // frames
     let mut source = open();
     let mut last_retry = Instant::now();
+    let mut last_look = Instant::now();
     let mut buf: Vec<u8> = Vec::new();
 
     while !stop.load(Ordering::SeqCst) {
@@ -44,6 +56,12 @@ pub fn pump<S: Samples>(
             if src.read(&mut buf).is_err() {
                 source = None;
                 last_retry = Instant::now();
+            } else if last_look.elapsed() >= Duration::from_secs(1) {
+                last_look = Instant::now();
+                if src.left_behind() {
+                    // keeps the old one while the new one is not ready
+                    source = open().or(source);
+                }
             }
         } else if last_retry.elapsed() >= Duration::from_secs(2) {
             last_retry = Instant::now();
@@ -91,20 +109,23 @@ fn write_silence(sink: &mut impl Write, frames: u64) -> io::Result<()> {
 
 #[cfg(windows)]
 pub struct AudioSource {
+    device: String,
     client: wasapi::AudioClient,
     capture: wasapi::AudioCaptureClient,
 }
 
 #[cfg(windows)]
 impl AudioSource {
+    fn default_device() -> Option<wasapi::Device> {
+        wasapi::DeviceEnumerator::new().ok()?.get_default_device(&wasapi::Direction::Render).ok()
+    }
+
     pub fn open() -> Option<Self> {
-        use wasapi::{initialize_mta, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
+        use wasapi::{initialize_mta, Direction, SampleType, StreamMode, WaveFormat};
         let r = (|| -> Result<Self, String> {
             let _ = initialize_mta();
-            let enumerator = DeviceEnumerator::new().map_err(|e| e.to_string())?;
-            let device = enumerator
-                .get_default_device(&Direction::Render)
-                .map_err(|e| e.to_string())?;
+            let device = Self::default_device().ok_or("no sound device")?;
+            let id = device.get_id().map_err(|e| e.to_string())?;
             let mut client = device.get_iaudioclient().map_err(|e| e.to_string())?;
             let format = WaveFormat::new(32, 32, &SampleType::Float, 48_000, 2, None);
             let (_, min_period) = client.get_device_period().map_err(|e| e.to_string())?;
@@ -120,7 +141,7 @@ impl AudioSource {
                 .map_err(|e| e.to_string())?;
             let capture = client.get_audiocaptureclient().map_err(|e| e.to_string())?;
             client.start_stream().map_err(|e| e.to_string())?;
-            Ok(Self { client, capture })
+            Ok(Self { device: id, client, capture })
         })();
         match r {
             Ok(s) => Some(s),
@@ -217,6 +238,67 @@ mod tests {
         assert_eq!(opened, 2);
         let seconds = out.len() as f64 / FRAME_BYTES as f64 / SAMPLE_RATE as f64;
         assert!((2.1..2.5).contains(&seconds), "{seconds}");
+    }
+
+    /// Speakers that go quiet, without an error, when the sound moves to a headset.
+    struct Device {
+        number: u8,
+        opened: Instant,
+        last: Instant,
+    }
+    impl Samples for Device {
+        fn read(&mut self, out: &mut Vec<u8>) -> Result<(), String> {
+            let frames = self.last.elapsed().as_micros() as u64 * SAMPLE_RATE / 1_000_000;
+            self.last = Instant::now();
+            if !self.left_behind() {
+                out.resize(frames as usize * FRAME_BYTES, self.number);
+            }
+            Ok(())
+        }
+        fn left_behind(&self) -> bool {
+            self.number == 1 && self.opened.elapsed() > Duration::from_millis(500)
+        }
+    }
+
+    #[test]
+    fn sound_follows_the_computer_to_another_device() {
+        for headset_ready in [true, false] {
+            let stop = AtomicBool::new(false);
+            let opened = AtomicUsize::new(0);
+            let started = Instant::now();
+            let mut out = Vec::new();
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    thread::sleep(Duration::from_millis(3000));
+                    stop.store(true, Ordering::SeqCst);
+                });
+                pump(&mut out, || Some(started.elapsed()), &stop, || {
+                    let number = opened.fetch_add(1, Ordering::SeqCst) as u8 + 1;
+                    // the first try at the headset can come too early
+                    let works = headset_ready || number != 2;
+                    works.then(|| Device { number, opened: Instant::now(), last: Instant::now() })
+                })
+                .unwrap();
+            });
+            let seconds = |bytes: usize| bytes as f64 / FRAME_BYTES as f64 / SAMPLE_RATE as f64;
+            let headset = seconds(out.iter().filter(|b| **b > 1).count());
+            assert!(headset > 0.7, "headset ready: {headset_ready}, heard for {headset} s");
+            assert!((2.7..3.3).contains(&seconds(out.len())));
+        }
+    }
+
+    /// Reads the real sound device for a moment. Run with `-- --ignored --nocapture`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn the_real_device_is_not_left_behind() {
+        let mut source = AudioSource::open().expect("a sound device");
+        let started = Instant::now();
+        assert!(!source.left_behind());
+        println!("ms] looking takes {:.2}", started.elapsed().as_secs_f64() * 1000.0);
+        source.read(&mut Vec::new()).unwrap();
+        source.device = "another".into();
+        assert!(source.left_behind());
     }
 
     #[test]
