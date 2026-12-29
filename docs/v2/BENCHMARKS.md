@@ -55,6 +55,22 @@ Debug builds of `v2` just before and after the change, started with `--minimized
 - Not measured: memory after the popup or library has been used and hidden again.
 - Video editor in a new window: 0.55 s and 0.54 s from the command to the clip being ready (two runs).
 
+## Search after walking clips best first (29 December 2026)
+
+`cargo test --lib search_speed -- --ignored --nocapture`, optimised build without link-time optimisation, 100,000 made-up text clips (about 28 MB), 40 runs each. Database time only, without the trip to the interface, so it is not directly comparable with the table above.
+
+| Search | Normal library, median / p95 | With a password, median / p95 |
+|---|---|---|
+| Popup, one letter | 30 / 35 ms | 31 / 39 ms |
+| Popup, two letters | 1.6 / 2.3 ms | 1.9 / 2.5 ms |
+| Popup, a word | 0.6 / 0.9 ms | 0.3 / 0.7 ms |
+| Popup, no match | 81 / 92 ms | **138 / 156 ms** |
+| Library, a word | 33 / 47 ms | 38 / 43 ms |
+| Library, no match | 72 / 76 ms | **127 / 158 ms** |
+
+- The one-letter popup search took 110 ms the old way, in a separate test program with similar data.
+- A search with no match still reads every clip. The new matcher is as fast as LIKE on a normal library (72 ms for both) and faster with a password (127 instead of 184 ms). With a password it misses the 100 ms target: every page is decrypted again. A larger cache would help but costs idle memory; a second index would store another copy of the text.
+
 ## Not measured yet
 
 - Instant replay: CPU, memory, disk writes, GPU encoder load and save time. The run was stopped before it gave results.

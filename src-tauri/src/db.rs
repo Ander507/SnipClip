@@ -506,11 +506,39 @@ fn parse_ignore_list(raw: String) -> Vec<String> {
     normalize_ignore_list(raw.split(',').map(|s| s.trim().to_string()).collect())
 }
 
-fn escape_like(input: &str) -> String {
-    input
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
+/// SQL function `has(needle, text)`: is `needle` anywhere in `text`, ignoring case? LIKE knows
+/// only the case of A to Z, so it does not find "ÆBLE" for "æble". This is not slower.
+fn add_text_search(conn: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags;
+
+    enum Needle {
+        Pattern(regex::Regex),
+        /// too long for a pattern
+        Long(String),
+    }
+
+    conn.create_scalar_function(
+        "has",
+        2,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            // made once per search, not per clip
+            let needle = ctx.get_or_create_aux(0, |value| -> Result<_, rusqlite::types::FromSqlError> {
+                let text = value.as_str()?;
+                Ok(match regex::RegexBuilder::new(&regex::escape(text)).case_insensitive(true).build() {
+                    Ok(pattern) => Needle::Pattern(pattern),
+                    Err(_) => Needle::Long(text.to_lowercase()),
+                })
+            })?;
+            let Ok(text) = ctx.get_raw(1).as_str() else {
+                return Ok(false);
+            };
+            Ok(match &*needle {
+                Needle::Pattern(pattern) => pattern.is_match(text),
+                Needle::Long(needle) => text.len() >= needle.len() / 2 && text.to_lowercase().contains(needle),
+            })
+        },
+    )
 }
 
 /// Bump when the table layout changes, and add the step to `apply_schema`.
@@ -562,6 +590,8 @@ const ITEM_INDEXES: &str = "
     CREATE INDEX IF NOT EXISTS idx_items_created ON items(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_items_type ON items(content_type);
     CREATE INDEX IF NOT EXISTS idx_items_pinned_created ON items(is_pinned DESC, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_items_best ON items(
+        is_pinned DESC, min(use_count, 5) DESC, COALESCE(last_used_at, created_at) DESC);
     CREATE TABLE IF NOT EXISTS screenshot_files (
         path TEXT PRIMARY KEY NOT NULL,
         item_id INTEGER NOT NULL,
@@ -707,6 +737,7 @@ impl Database {
     }
 
     fn apply_schema(conn: &Connection) -> Result<(), String> {
+        add_text_search(conn).map_err(|e| e.to_string())?;
         let version = schema_version(conn).map_err(|e| e.to_string())?;
         if version > SCHEMA_VERSION {
             return Err(NEWER_VERSION.into());
@@ -1688,10 +1719,13 @@ impl Database {
 
         if let Some(q) = query {
             if !q.trim().is_empty() {
-                sql.push_str(" AND (preview LIKE ? ESCAPE '\\' OR (content_type NOT IN ('image', 'screenshot') AND content LIKE ? ESCAPE '\\'))");
-                let pattern = format!("%{}%", escape_like(q.trim()));
-                binds.push(Box::new(pattern.clone()));
-                binds.push(Box::new(pattern));
+                // a picture's preview is the picture itself, not text
+                sql.push_str(
+                    " AND ((substr(preview, 1, 5) <> 'data:' AND has(?, preview))
+                           OR (content_type NOT IN ('image', 'screenshot') AND has(?, content)))",
+                );
+                binds.push(Box::new(q.trim().to_string()));
+                binds.push(Box::new(q.trim().to_string()));
             }
         }
 
@@ -1736,29 +1770,27 @@ impl Database {
     }
 
     fn search_fts(&self, match_q: &str, limit: i64) -> Result<Vec<ClipboardItem>, String> {
-        {
-            let conn = self.conn.lock().map_err(|e| e.to_string())?;
-            let sql = format!(
-                "SELECT {}
-                 FROM items_fts f
-                 JOIN items i ON i.id = f.rowid
-                 WHERE items_fts MATCH ?1
-                 ORDER BY i.is_pinned DESC,
-                          min(i.use_count, 5) DESC,
-                          COALESCE(i.last_used_at, i.created_at) DESC
-                 LIMIT ?2",
-                list_columns("i.")
-            );
-            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map(params![match_q, limit], list_item_from_row)
-                .map_err(|e| e.to_string())?;
-            let mut items = Vec::new();
-            for row in rows {
-                items.push(row.map_err(|e| e.to_string())?);
-            }
-            Ok(items)
-        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare(&Self::popup_search_sql()).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![match_q, limit], list_item_from_row)
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
+    /// Goes through the clips best first and stops when it has enough. Sorting every match took
+    /// 110 ms for one letter in 100,000 clips. The order must be that of `idx_items_best`.
+    fn popup_search_sql() -> String {
+        format!(
+            "SELECT {}
+             FROM items i INDEXED BY idx_items_best
+             WHERE i.id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?1)
+             ORDER BY i.is_pinned DESC,
+                      min(i.use_count, 5) DESC,
+                      COALESCE(i.last_used_at, i.created_at) DESC
+             LIMIT ?2",
+            list_columns("i.")
+        )
     }
 
     /// Per-category counts for the sidebar — one row per visible tab.
@@ -2006,6 +2038,140 @@ fn system_uptime_secs() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plan(db: &Database, sql: &str, binds: impl rusqlite::Params) -> String {
+        let conn = db.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let rows = stmt.query_map(binds, |r| r.get::<_, String>(3)).unwrap();
+        rows.map(|r| r.unwrap()).collect::<Vec<_>>().join("; ")
+    }
+
+    /// Not a check: prints how long searches take with 100,000 clips. Run with
+    /// `cargo test --lib search_speed -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn search_speed() {
+        for (name, key) in [("plain", None), ("with password", Some(VaultKey::new("test")))] {
+            let path = temp_db("speed");
+            let db = match key {
+                None => Database::open(path.clone()).unwrap(),
+                Some(key) => Database::open_with_key(&path, key).unwrap(),
+            };
+            let mut seed = 12345u64;
+            let mut next = |below: u64| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed % below
+            };
+            let words: Vec<String> = (0..6000)
+                .map(|_| (0..2 + next(9)).map(|_| (b'a' + next(23) as u8) as char).collect())
+                .collect();
+            {
+                let conn = db.conn.lock().unwrap();
+                conn.execute_batch("BEGIN").unwrap();
+                for i in 0..100_000i64 {
+                    let count = [4, 8, 12, 20, 40, 40, 200][next(7) as usize];
+                    let text: Vec<&str> = (0..count).map(|_| words[next(6000) as usize].as_str()).collect();
+                    let text = text.join(" ");
+                    let preview: String = text.chars().take(120).collect();
+                    let made = format!("2026-{:02}-{:02}T{:02}:{:02}", 1 + i / 9000, 1 + i / 300 % 28, i % 24, i % 60);
+                    conn.prepare_cached(
+                        "INSERT INTO items (id, content_type, preview, is_pinned, created_at, content)
+                         VALUES (?1, 'text', ?2, ?3, ?4, ?5)",
+                    )
+                    .unwrap()
+                    .execute(params![i + 1, preview, i % 200 == 0, made, text])
+                    .unwrap();
+                    Database::fts_upsert_conn(&conn, i + 1, "text", &text, &preview).unwrap();
+                }
+                conn.execute_batch("COMMIT").unwrap();
+            }
+            let time = |what: &str, search: &dyn Fn() -> usize| {
+                let mut found = 0;
+                let mut ms: Vec<f64> = (0..40)
+                    .map(|_| {
+                        let start = std::time::Instant::now();
+                        found = search();
+                        start.elapsed().as_secs_f64() * 1000.0
+                    })
+                    .collect();
+                ms.sort_by(f64::total_cmp);
+                println!("{name}: {what:22} median {:6.1} p95 {:6.1} ms, {found} found", ms[20], ms[37]);
+            };
+            for query in ["a", "ab", words[5].as_str(), "xyzxyz"] {
+                time(&format!("popup {query}"), &|| db.search_clipboard(query, 25).unwrap().len());
+                time(&format!("library {query}"), &|| db.list(None, Some(query), 200).unwrap().len());
+            }
+            let like = "SELECT id FROM items WHERE preview LIKE '%xyzxyz%' OR content LIKE '%xyzxyz%'
+                        ORDER BY is_pinned DESC, created_at DESC LIMIT 200";
+            time("no match, old way", &|| {
+                let conn = db.conn.lock().unwrap();
+                let mut stmt = conn.prepare(like).unwrap();
+                let rows = stmt.query_map([], |r| r.get::<_, i64>(0)).unwrap();
+                rows.count()
+            });
+            drop(db);
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn library_search_does_not_match_picture_data() {
+        let db = Database::open(temp_db("search")).unwrap();
+        db.insert("screenshot", "data:image/png;base64,AAAA", "data:image/png;base64,xxABCxx").unwrap();
+        let text = db.insert("text", "the abc book", "the abc book").unwrap();
+        let found = db.list(None, Some("abc"), 50).unwrap();
+        assert_eq!(found.iter().map(|i| i.id).collect::<Vec<_>>(), vec![text.id]);
+        assert!(db.list(None, Some("base64"), 50).unwrap().is_empty());
+    }
+
+    #[test]
+    fn library_search_ignores_case_in_any_language_and_takes_text_literally() {
+        let db = Database::open(temp_db("search")).unwrap();
+        db.insert("text", "Rødgrød på ÆBLEØEN 100% (a.b)", "Rødgrød").unwrap();
+        for hit in ["æbleøen", "RØDGRØD", "100% (a.b)"] {
+            assert_eq!(db.list(None, Some(hit), 50).unwrap().len(), 1, "{hit}");
+        }
+        for miss in ["100_", "a.*b", "aXb", "ble%en"] {
+            assert!(db.list(None, Some(miss), 50).unwrap().is_empty(), "{miss}");
+        }
+        // too long for a pattern, but still a search
+        assert!(db.list(None, Some(&"æ1".repeat(200_000)), 50).unwrap().is_empty());
+    }
+
+    #[test]
+    fn popup_search_lists_best_first_without_sorting_every_match() {
+        let db = Database::open(temp_db("search")).unwrap();
+        let ids: Vec<i64> =
+            (0..6).map(|i| db.insert("text", &format!("apple {i}"), "apple").unwrap().id).collect();
+        db.insert("text", "pear", "pear").unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            for (id, pinned, uses, created, used) in [
+                (ids[0], 1, 0, "2026-01-01", None),
+                (ids[1], 0, 9, "2026-01-01", Some("2026-02-01")),
+                (ids[2], 0, 5, "2026-01-01", Some("2026-03-01")),
+                (ids[3], 0, 1, "2026-01-01", Some("2026-09-01")),
+                (ids[4], 0, 0, "2026-05-01", None),
+                (ids[5], 0, 0, "2026-04-01", None),
+            ] {
+                conn.execute(
+                    "UPDATE items SET is_pinned = ?2, use_count = ?3, created_at = ?4, last_used_at = ?5 WHERE id = ?1",
+                    params![id, pinned, uses, created, used],
+                )
+                .unwrap();
+            }
+        }
+        let found = db.search_clipboard("a", 10).unwrap();
+        let expected = [ids[0], ids[2], ids[1], ids[3], ids[4], ids[5]];
+        assert_eq!(found.iter().map(|i| i.id).collect::<Vec<_>>(), expected);
+        assert_eq!(db.search_clipboard("apple", 2).unwrap().len(), 2);
+
+        let plan = plan(&db, &Database::popup_search_sql(), params!["\"a\"*", 10]);
+        assert!(plan.contains("idx_items_best"), "{plan}");
+        assert!(!plan.contains("ORDER BY"), "{plan}");
+    }
 
     #[test]
     fn a_translation_replaces_only_the_text_it_was_made_from() {
