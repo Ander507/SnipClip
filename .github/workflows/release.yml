@@ -1,44 +1,56 @@
 name: Release
 
+# A tag builds a draft that only the owner can see. Nobody gets it, by download or automatic
+# update, until it is published by hand on GitHub.
 on:
   push:
     tags:
       - "v*"
 
+permissions:
+  contents: read
+
 jobs:
-  publish:
+  notes:
+    runs-on: ubuntu-22.04
+    outputs:
+      notes: ${{ steps.notes.outputs.notes }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Check the version and write the release notes
+        id: notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          node scripts/release.mjs notes "$TAG" > notes.md
+          end="end-$(uuidgen)"
+          { echo "notes<<$end"; cat notes.md; echo "$end"; } >> "$GITHUB_OUTPUT"
+
+  check:
+    uses: ./.github/workflows/check.yml
+
+  draft:
+    needs: [notes, check]
+    runs-on: windows-latest
     permissions:
       contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: windows-latest
-            args: "--bundles msi,nsis"
-
-    runs-on: ${{ matrix.platform }}
+    env:
+      TAG: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 20
-          cache: npm
+          node-version: 22
+      # No caches here: what gets signed is built from scratch
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - run: npm ci
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: "./src-tauri -> target"
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Build and publish
-        uses: tauri-apps/tauri-action@v1
+      # Never add UPX or other packers: antivirus programs dislike them.
+      - name: Build, sign and upload to a draft
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -46,101 +58,32 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: SnipClip ${{ github.ref_name }}
-          releaseBody: |
-            ## What's New in ${{ github.ref_name }}
-
-            Full notes: [CHANGELOG.md](https://github.com/Ander507/SnipClip/blob/master/CHANGELOG.md).
-
-            ### Highlights
-
-            A bug-fix and hardening release on top of 1.8.0's instant replay and clip viewer.
-
-            - **Crash fixed** in the "strip indent" transform (mixed tab / non-breaking-space indents).
-            - **Safer themes:** import and export go through Windows' own dialogs, theme ids can't write outside SnipClip's folder, and themes are saved safely.
-            - **No lost pastes:** if SnipClip can't switch back to your app, the clip stays on your clipboard and SnipClip tells you so.
-            - **Instant replay** stays reliable in sessions that run for days, and the fallback capture records only the display you chose.
-            - **Better labels and a lighter library:** Markdown is recognised, a paragraph containing a link stays text, and long pastes no longer slow the list.
-
-            ### Installation (pick one)
-
-            Prefer these if SmartScreen / antivirus is noisy:
-
-            1. **`.msi` (WiX)** — Windows Installer package (usually treated more calmly than NSIS self-extractors)
-            2. **Portable `.zip`** — unzip and run `SnipClip.exe` (no installer)
-            3. **NSIS `.exe`** — classic setup; fine for most people
-
-            Windows only for now. WebView2 is required (already on most Win10/11 PCs).
-
-            ### Antivirus & SmartScreen notice
-
-            SnipClip is **100% open-source** and built from Rust + Tauri source. This is an **unsigned community build** with clipboard monitoring, global hotkeys, and GDI screen capture — capabilities that heuristic models often score as generic PUA even when Microsoft Defender is clean.
-
-            - Prefer the **`.msi`** or **portable `.zip`** if the NSIS setup is flagged.
-            - Builds are **not** packed with UPX or other binary packers.
-            - SmartScreen workaround: **More info** → **Run anyway**, or clone the repo and run `npm run tauri build` yourself.
-            - After the Windows job finishes, this release gets an NSIS **SHA-256** and **VirusTotal** link appended below.
-
-            The auto-updater uses `latest.json` from this release (installers only).
-          releaseDraft: false
+          releaseBody: ${{ needs.notes.outputs.notes }}
+          releaseDraft: true
           prerelease: false
-          includeUpdaterJson: true
-          args: ${{ matrix.args }}
+          uploadUpdaterJson: true
+          args: "--bundles msi,nsis"
 
-      # Never add UPX or other packers here — they spike false-positive rates on VirusTotal.
-      - name: Append NSIS SHA-256 to release notes
-        if: matrix.platform == 'windows-latest'
+      - name: Add the portable version and the checksums
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: pwsh
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NOTES: ${{ needs.notes.outputs.notes }}
+        shell: bash
         run: |
-          $tag = "${{ github.ref_name }}"
-          $exe = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" -ErrorAction SilentlyContinue |
-            Select-Object -First 1
-          if (-not $exe) {
-            Write-Host "No NSIS setup.exe found — skip checksum"
-            exit 0
-          }
-          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          $body = gh release view $tag --json body -q .body
-          if ($body -match [regex]::Escape($hash)) {
-            Write-Host "SHA already present in release notes"
-            exit 0
-          }
-          $extra = @"
+          mkdir portable
+          cp src-tauri/target/release/snipclip.exe portable/SnipClip.exe
+          zip="SnipClip_${TAG#v}_x64_portable.zip"
+          (cd portable && 7z a -tzip "../$zip" .)
+          gh release upload "$TAG" "$zip" --clobber
+          { echo "$NOTES"; node scripts/release.mjs sums src-tauri/target/release/bundle/msi/*.msi src-tauri/target/release/bundle/nsis/*-setup.exe "$zip"; } > notes.md
+          gh release edit "$TAG" --draft --notes-file notes.md
 
-          - **SHA-256** (``$($exe.Name)``): ``$hash``
-          - **VirusTotal:** [Scan report](https://www.virustotal.com/gui/file/$hash) (upload the setup exe once if the page is empty)
-          "@
-          $combined = ($body.TrimEnd() + "`n" + $extra)
-          $tmp = Join-Path $env:RUNNER_TEMP "release-notes.md"
-          Set-Content -Path $tmp -Value $combined -Encoding utf8
-          gh release edit $tag --notes-file $tmp
-          Write-Host "Appended SHA-256 $hash"
-
-      - name: Package Windows portable zip
-        if: matrix.platform == 'windows-latest'
-        shell: pwsh
-        run: |
-          $version = "${{ github.ref_name }}".TrimStart("v")
-          $src = "src-tauri/target/release"
-          $stage = "SnipClip-portable"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "$src/snipclip.exe" "$stage/SnipClip.exe"
-          Get-ChildItem "$src/*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination $stage
-          if (Test-Path "$src/resources") {
-            Copy-Item "$src/resources" "$stage/resources" -Recurse
-          }
-          $zip = "SnipClip_${version}_x64_portable.zip"
-          if (Test-Path $zip) { Remove-Item $zip }
-          Compress-Archive -Path "$stage/*" -DestinationPath $zip
-          Write-Host "Created $zip"
-
-      - name: Upload Windows portable to release
-        if: matrix.platform == 'windows-latest'
+      - name: Check that the draft is complete
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: pwsh
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
         run: |
-          $version = "${{ github.ref_name }}".TrimStart("v")
-          $zip = "SnipClip_${version}_x64_portable.zip"
-          gh release upload "${{ github.ref_name }}" $zip --clobber
+          gh release view "$TAG" --json isDraft,assets --jq '.isDraft, .assets[].name' | tee draft.txt
+          for wanted in '^true$' '\.msi$' '\.msi\.sig$' '-setup\.exe$' '-setup\.exe\.sig$' '_portable\.zip$' '^latest\.json$'; do
+            grep -qe "$wanted" draft.txt || { echo "::error::The draft lacks $wanted"; exit 1; }
+          done

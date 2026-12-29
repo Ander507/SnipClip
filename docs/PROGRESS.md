@@ -89,7 +89,13 @@
   - Found on the way: compact mode was never allowed to resize its window (`set-min-size`), now it is. The picture folder in the asset scope was misspelt (`$PICTURES`)
   - Changed: a theme whose background is a web address no longer loads it
   - Checks: 187 Rust tests, `scripts/ui_check.py` 86, permission check 7 windows. **Not run in the real app:** open every window, compact mode, thumbnails and video, GIFs, theme pictures, save dialogs, update check; and on Linux the content policy
-  - **Next:** the rest of the medium, low and performance tables in `docs/v2/AUDIT.md`: B29/F25 (releases without tests)
+- [x] Releases: a `v*` tag runs `check.yml` first, then builds a **draft**. Nobody gets it until it is published by hand on GitHub
+  - `scripts/release.mjs notes TAG` stops the release unless the tag, all six version fields and `CHANGELOG.md` agree. The notes come from the changelog and `.github/release-notes.md`; checksums for all three downloads
+  - The draft has to contain the msi, setup, both signatures, the zip and `latest.json`. Actions are pinned to commits, and the signing job uses no cache
+  - `check.yml` was not valid YAML (`linux:: --`), so it could never have run. Fixed. It now also runs the interface, theme, label and release checks
+  - Checks: `node --test scripts/release.test.mjs` 6, release steps rehearsed here with a fake `gh`. **Not run on GitHub**: both workflows need a push, and the release one a tag
+  - To release: set the version everywhere, write the changelog section, push the tag, wait for the draft, try its installer, press Publish
+  - **Next:** the rest of the medium, low and performance tables in `docs/v2/AUDIT.md`: C26/C27 (HDR colours), B16 (history limit), C19/C20/C22 (recording), F24 (error screen)
 - [x] Search (`db.rs`): the popup walks `idx_items_best` instead of sorting every match. Library search ignores case in all languages (`has`, not LIKE) and no longer matches inside picture data. 174 Rust tests. Speed: `docs/v2/BENCHMARKS.md`
 
 Known limits of step 1: folders under `backups` are never deleted automatically, and restoring an encrypted backup through the UI is covered by backend tests only.

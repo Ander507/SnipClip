@@ -198,7 +198,7 @@ History lives in a local WAL SQLite database under the OS app-data directory.
 
 ## Downloads & releases
 
-Published by [`.github/workflows/release.yml`](./.github/workflows/release.yml) on version tags (`v*`):
+Published by [`.github/workflows/release.yml`](./.github/workflows/release.yml) on version tags (`v*`). Every test has to pass first, and the result is a draft until it is published by hand:
 
 | Platform | Artifacts |
 |---|---|
