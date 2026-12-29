@@ -116,7 +116,7 @@
   - Still without a time limit: the ffmpeg steps that write the finished file (`run_ffmpeg`, `run_helper`)
   - 208 Rust tests, 3 of 3 full runs. Not tried in the real app
 - [x] Error screen (F24, `ErrorScreen.tsx`): a broken library or video editor says so, with Reload and Close. Overlays are put away and load again by themselves, at most every 10 s if they keep breaking. Errors are not written to a file
-- [ ] Startup: the library window is now made first. The area picker and popup were made before it, by Tauri, so it waited for both (`make_always_loaded`). **Not measured**: 724 ms (v1.8.1) against the 500 ms target needs a run on the real screen
+- [ ] Startup: the library window is now made first. The area picker and popup were made before it, by Tauri, so it waited for both (`make_always_loaded`). Measured with a debug build, 5 starts: content after 758 ms (v1.8.1: 1195 ms), target 500 ms **not met**. The frame shows after 58 ms but is empty until the content is there. See `BENCHMARKS.md`
   - Also: the page started in cyan instead of mint before a theme was saved
   - 208 Rust tests (3 of 3 full runs), 96 interface checks
   - **Next:** one run of the real app: startup time, and everything listed as not tried in the real app. After that: clean-up (F35, F37, npm audit), docs, version 2.0.0, licence

@@ -102,3 +102,16 @@ python scripts/bench/bench.py src-tauri/target/release/snipclip.exe startup 10
 ```
 
 Other modes: `idle <settle s> <sample s> --minimized`, `search <items>`, `palette <runs>`, `replay <fps> <native|1080p|720p> <sample s>`. App data, temp files and clips go to `scripts/bench/box`. The app still reads the live clipboard while it runs, so delete that folder afterwards. Needs Python with `psutil` and `websocket-client`.
+
+## V2 startup (provisional)
+
+Measured 2026-12-29 on the same machine at `d7144c1`, a **debug** build with a separate app identifier. Other work was using the PC (one CPU reading before the run: 40%). Five starts per row, after one that is not counted.
+
+| Metric | v1.8.1 (release build) | V2 (debug build) | Target | Met? |
+|---|---|---|---|---|
+| Start to first content drawn | median 1195 ms, p95 1416 ms | median 758 ms, p95 790 ms | < 500 ms | No |
+| Start to window visible | median 724 ms, p95 791 ms | median 58 ms, p95 123 ms | < 500 ms | Yes, but see below |
+
+- **The 58 ms is an empty window.** Windows shows the frame before WebView2 is created in it, and the content follows about 0.7 s later. First content is the number to judge by. In v1.8.1 the window was made after the hidden ones, so its frame came late.
+- The builds differ (debug against release) and there are few runs, so the difference is an indication, not a final result. It covers all V2 changes, not only the order of the windows. Repeat with a release build on a quiet PC.
+- Left to do: the empty frame is visible for longer than before (about 0.7 s against 0.5 s). Showing the window once its content is ready would hide that, but not make it faster.
