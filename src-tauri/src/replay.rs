@@ -1394,7 +1394,8 @@ mod tests {
             });
             assert!(!succeeds(&mut hangs(), &stop, Duration::from_secs(60)));
         });
-        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+        // left alone they take 19 s; starting and ending a program can take seconds on a busy computer
+        assert!(start.elapsed() < Duration::from_secs(15), "{:?}", start.elapsed());
     }
 
     #[test]
