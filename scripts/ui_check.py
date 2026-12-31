@@ -156,7 +156,9 @@ with sync_playwright() as p:
         page.add_init_script(FAKE)
         page.goto(URL + query)
         page.wait_for_timeout(700)
-        page.set_default_timeout(3000)
+        # A slow computer may still be drawing
+        page.evaluate("new Promise((done) => requestIdleCallback(done, { timeout: 10000 }))")
+        page.set_default_timeout(15000)
         return page
 
     # Popup: type and press Enter before the search has answered
@@ -245,10 +247,14 @@ with sync_playwright() as p:
         page = browser.new_page(viewport={"width": 1000, "height": 700})
         page.add_init_script("window.fakeOptions = {}")
         page.add_init_script(FAKE)
-        left = [times]
+        # Broken for whole page loads: a slow browser asks for the part twice in one load
+        loads = [0]
+        def document(route):
+            loads[0] += 1
+            route.continue_()
         def part(route):
-            left[0] -= 1
-            route.abort() if left[0] >= 0 else route.continue_()
+            route.abort() if loads[0] <= times else route.continue_()
+        page.route(re.compile("/index[.]html"), document)
         page.route(re.compile(f"/assets/{chunk}-[^/]*[.]js"), part)
         asked = []
         page.expose_function("fakeAsked", lambda cmd: asked.append(cmd))

@@ -46,6 +46,9 @@ jobs:
           node-version: 22
       # No caches here: what gets signed is built from scratch
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          # The version the release was tested with. 1.101 can't build xcap 0.0.14 on Linux
+          toolchain: "1.100.1"
       - run: npm ci
 
       # Never add UPX or other packers: antivirus programs dislike them.
