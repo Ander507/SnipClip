@@ -72,6 +72,8 @@ jobs:
         run: |
           mkdir portable
           cp src-tauri/target/release/snipclip.exe portable/SnipClip.exe
+          cp LICENSE portable/LICENSE.txt
+          cp src-tauri/THIRD-PARTY-LICENSES.txt portable/
           zip="SnipClip_${TAG#v}_x64_portable.zip"
           (cd portable && 7z a -tzip "../$zip" .)
           gh release upload "$TAG" "$zip" --clobber

@@ -51,6 +51,7 @@ jobs:
       - run: node scripts/theme_check.mjs
       - run: node --experimental-strip-types scripts/detect-fixtures.mjs
       - run: node --test scripts/release.test.mjs
+      - run: node scripts/licences.mjs --check
 
       # With the Chrome that is already there
       - name: Interface checks

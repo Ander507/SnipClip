@@ -242,4 +242,4 @@ If SnipClip saves you time, you can [buy me a white Monster](https://ko-fi.com/a
 
 ## Licence
 
-SnipClip is released under the [MIT licence](./LICENSE). The packages it is built with keep their own licences.
+SnipClip is released under the [MIT licence](./LICENSE). The packages it is built with keep their own licences, listed in [THIRD-PARTY-LICENSES.txt](./src-tauri/THIRD-PARTY-LICENSES.txt), which is also installed with the app. After changing a package, run `node scripts/licences.mjs`.
