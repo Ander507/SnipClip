@@ -1823,8 +1823,17 @@ mod tests {
             .output()
             .unwrap();
         let frames = String::from_utf8_lossy(&frames.stdout).to_string();
-        assert!(frames.lines().count() > 400);
-        assert!(frames.lines().all(|l| l.starts_with("320,180")), "the size changes halfway");
+        // FFmpeg 4 mixes lines about other things in between
+        let sizes: Vec<(u32, u32)> = frames
+            .lines()
+            .filter_map(|l| {
+                let mut parts = l.split(',').map(|n| n.trim().parse().ok());
+                Some((parts.next()??, parts.next()??))
+            })
+            .collect();
+        let kinds: std::collections::BTreeSet<_> = frames.lines().collect();
+        assert!(sizes.len() > 400, "{} {kinds:?}", sizes.len());
+        assert!(sizes.iter().all(|s| *s == (320, 180)), "the size changes halfway: {kinds:?}");
     }
 
     #[test]

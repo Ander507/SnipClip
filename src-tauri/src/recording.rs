@@ -467,9 +467,9 @@ impl PipeEncoder {
             .args(["-y", "-hide_banner", "-loglevel", "error"])
             // the stream describes itself completely, so there is nothing to analyse first
             .args(["-probesize", "32", "-analyzeduration", "0", "-f", "matroska", "-i", "-"])
-            .args(["-vf", TO_VIDEO_COLORS])
-            // a steady frame rate, repeating the last picture where one was skipped
-            .args(["-fps_mode", "cfr", "-r", &fps.to_string()])
+            // a steady frame rate, repeating the last picture where one was skipped. Not with
+            // `-fps_mode`, which FFmpeg before 5.1 doesn't know
+            .args(["-vf", &format!("{TO_VIDEO_COLORS},fps={fps}:start_time=0")])
             .args(h264_args(encoder))
             .args(COLOR_TAGS)
             .args(["-g", &(fps * 2).to_string()])
