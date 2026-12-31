@@ -2,7 +2,7 @@
 
 All notable changes to SnipClip are documented here.
 
-## [2.0.0] — not released yet
+## [2.0.0] — 2026-12-31
 
 A new look, much safer storage, and far less memory used in the background.
 
