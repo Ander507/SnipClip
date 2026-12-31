@@ -24,6 +24,7 @@
 //! so the footage from before them is kept. If the picture size or encoder changed in between,
 //! the parts are re-encoded to match, because one mp4 can't switch halfway.
 
+use crate::child_job::{adopt, Family};
 use crate::db::AppSettings;
 use crate::recording::{ffmpeg_binary, ffmpeg_command, recordings_dir, spawn_stderr_drain};
 use parking_lot::Mutex;
@@ -343,6 +344,7 @@ fn set_status(shared: &Shared, f: impl FnOnce(&mut ReplayStatus)) {
 
 struct Run {
     child: Child,
+    family: Family,
     stderr: Option<JoinHandle<String>>,
     audio_stop: Arc<AtomicBool>,
     audio: Option<JoinHandle<()>>,
@@ -351,7 +353,7 @@ struct Run {
 impl Run {
     fn kill(mut self) -> String {
         self.audio_stop.store(true, Ordering::SeqCst);
-        let _ = self.child.kill();
+        self.family.end(&mut self.child);
         let _ = self.child.wait();
         // Ends when the pipe breaks, unless a sound driver holds it up. Quitting must not wait
         // for that.
@@ -878,6 +880,7 @@ fn succeeds(cmd: &mut Command, stop: &AtomicBool, limit: Duration) -> bool {
     let Ok(mut child) = cmd.spawn() else {
         return false;
     };
+    let family = adopt(&child);
     let started = Instant::now();
     loop {
         match child.try_wait() {
@@ -886,7 +889,7 @@ fn succeeds(cmd: &mut Command, stop: &AtomicBool, limit: Duration) -> bool {
                 thread::sleep(Duration::from_millis(20));
             }
             _ => {
-                let _ = child.kill();
+                family.end(&mut child);
                 let _ = child.wait();
                 return false;
             }
@@ -986,7 +989,7 @@ fn spawn_run(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("ffmpeg failed to start: {e}"))?;
-    crate::child_job::adopt(&child);
+    let family = adopt(&child);
     let stderr = child.stderr.take().map(spawn_stderr_drain);
 
     let audio_stop = Arc::new(AtomicBool::new(false));
@@ -1002,6 +1005,7 @@ fn spawn_run(
     };
     Ok(Run {
         child,
+        family,
         stderr,
         audio_stop,
         audio,

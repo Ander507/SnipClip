@@ -48,7 +48,7 @@ pub(crate) fn run_helper(cmd: &mut Command) -> std::io::Result<Output> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    crate::child_job::adopt(&child);
+    let _family = crate::child_job::adopt(&child);
     child.wait_with_output()
 }
 
@@ -486,7 +486,7 @@ impl PipeEncoder {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("ffmpeg failed to start: {e}"))?;
-        crate::child_job::adopt(&child);
+        let family = crate::child_job::adopt(&child);
         // Drain stderr continuously: if the pipe fills on a long recording, ffmpeg blocks.
         let stderr = child.stderr.take().map(spawn_stderr_drain);
         let stdin = child.stdin.take().ok_or("ffmpeg stdin unavailable")?;
@@ -505,7 +505,7 @@ impl PipeEncoder {
                 task = now;
                 if waited >= stuck_after {
                     eprintln!("the video encoder stopped responding");
-                    let _ = child.lock().kill();
+                    family.end(&mut child.lock());
                     return;
                 }
                 drop((child, busy));

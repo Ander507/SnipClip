@@ -42,6 +42,7 @@ A new look, much safer storage, and far less memory used in the background.
 - Search in the library ignores case in every language and no longer matches inside picture data.
 - The popup, menus and dialogs work with the keyboard, and small text is easier to read.
 - A window that breaks shows an error screen with a Reload button instead of staying blank.
+- Stopping a recorder also works when FFmpeg was installed with Chocolatey. Before, the real FFmpeg could go on recording.
 
 ### Speed
 

@@ -32,11 +32,44 @@ fn job_handle() -> Option<usize> {
     })
 }
 
+/// A helper process with everything it started. The ffmpeg on PATH can be a small launcher
+/// (Chocolatey installs one) that runs the real program as a second process. Ending only the
+/// launcher would leave the real one recording, and holding on to the pipes we read.
+pub struct Family {
+    /// A job of its own, inside the one for all helpers.
+    #[cfg(windows)]
+    job: Option<usize>,
+}
+
+impl Family {
+    pub fn end(&self, child: &mut Child) {
+        #[cfg(windows)]
+        if let Some(job) = self.job {
+            use windows::Win32::{Foundation::HANDLE, System::JobObjects::TerminateJobObject};
+            if let Err(e) = unsafe { TerminateJobObject(HANDLE(job as *mut _), 1) } {
+                eprintln!("could not end everything a helper process started: {e}");
+            }
+        }
+        let _ = child.kill();
+    }
+}
+
 #[cfg(windows)]
-pub fn adopt(child: &Child) {
+impl Drop for Family {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        // Closing it ends nothing: this job has no such limit
+        if let Some(job) = self.job {
+            let _ = unsafe { CloseHandle(HANDLE(job as *mut _)) };
+        }
+    }
+}
+
+#[cfg(windows)]
+pub fn adopt(child: &Child) -> Family {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::System::JobObjects::AssignProcessToJobObject;
+    use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
     if let Some(job) = job_handle() {
         let result = unsafe {
             AssignProcessToJobObject(HANDLE(job as *mut _), HANDLE(child.as_raw_handle()))
@@ -45,14 +78,48 @@ pub fn adopt(child: &Child) {
             eprintln!("could not tie a helper process to SnipClip: {e}");
         }
     }
+    let job = unsafe { CreateJobObjectW(None, None) }.ok();
+    let mut family = Family { job: job.map(|j| j.0 as usize) };
+    if let Some(job) = job {
+        if let Err(e) = unsafe { AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())) } {
+            // One that has already finished can't join, and there is nothing left to end
+            eprintln!("could not group a helper process: {e}");
+            drop(std::mem::replace(&mut family, Family { job: None }));
+        }
+    }
+    family
 }
 
 #[cfg(not(windows))]
-pub fn adopt(_child: &Child) {}
+pub fn adopt(_child: &Child) -> Family {
+    Family {}
+}
 
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ending_a_launcher_ends_the_program_it_started() {
+        use std::io::Read;
+        use std::time::{Duration, Instant};
+        // cmd waits for ping, which holds the same output pipe
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "ping -n 30 127.0.0.1"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let family = adopt(&child);
+        let mut output = child.stdout.take().unwrap();
+        // the first line comes from ping, so it is running
+        output.read_exact(&mut [0; 20]).unwrap();
+        let ended = Instant::now();
+        family.end(&mut child);
+        child.wait().unwrap();
+        output.read_to_end(&mut Vec::new()).unwrap();
+        assert!(ended.elapsed() < Duration::from_secs(10), "{:?}", ended.elapsed());
+    }
 
     #[test]
     fn adopted_processes_are_in_a_job_that_ends_with_us() {
@@ -70,7 +137,7 @@ mod tests {
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        adopt(&child);
+        let _family = adopt(&child);
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         let mut in_job = windows::core::BOOL(0);
         unsafe {
