@@ -2,7 +2,7 @@
 
 ## V2 (branch `v2`, started 2026-12-28)
 
-`master` is stable v1.8.1 and must not be changed. Do not release or deploy without the owner's approval.
+v2.0.0 was published on 2026-12-31 and `v2` was merged into `master` the same day, with the owner's approval. Do not release or deploy without the owner's approval.
 
 **Phase 1, audit: written, runtime checks open.**
 
@@ -138,6 +138,7 @@
   - CI uses fixed Rust versions on purpose: 1.100.1 on Windows, 1.99.0 on Linux, because 1.100 and later can't build `xcap` 0.0.14 there (`!: ReadAll`). Later: update xcap (0.11 exists) and go back to stable
   - Found by the first run on GitHub, fixed: with Chocolatey's ffmpeg (a launcher that starts the real one) ending a recorder left the real one running and hung replay. `child_job::Family` ends both. 216 Rust tests. Recording also works with FFmpeg before 5.1 now (`fps` filter, not `-fps_mode`); GitHub's Linux machine tests with 4.4
   4. Done 2026-12-31: tag `v2.0.0` = `0e0f453`, all checks passed, draft release made with all 6 files; checksums, update file and signing key checked. Left for the owner: publish the draft, then decide on merging `v2` into `master` (the front page and the changelog link in the release notes show `master`)
+  5. Done 2026-12-31: the owner published v2.0.0; `latest.json` and both installer downloads answer. `v2` merged into `master`. Left for the owner: upload the 3 downloads to VirusTotal, because the links in the notes stay empty until then. Not tested: the update from inside 1.8.1
 - [x] Search (`db.rs`): the popup walks `idx_items_best` instead of sorting every match. Library search ignores case in all languages (`has`, not LIKE) and no longer matches inside picture data. 174 Rust tests. Speed: `docs/v2/BENCHMARKS.md`
 
 Known limits of step 1: folders under `backups` are never deleted automatically, and restoring an encrypted backup through the UI is covered by backend tests only.
