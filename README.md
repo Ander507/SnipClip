@@ -26,7 +26,7 @@ A tray app for clipboard history, screenshots, screen recording, OCR, and in-app
 
 ## AI / tooling disclosure
 
-AI coding assistants (Cursor) helped with under **20%** of the work — mostly boilerplate, refactors, and docs. The rest is human-written and reviewed: clipboard monitor, capture pipeline, vault encryption, OCR wiring, and UI decisions. Treat the runnable builds + source as the source of truth, not commit co-author lines.
+Built with a lot of help from AI coding assistants (Claude Code and Cursor).
 
 ## Try it in 60 seconds
 
