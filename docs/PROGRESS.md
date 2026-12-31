@@ -130,7 +130,8 @@
 - Two timing tests failed on a busy PC and are now less strict (`a_test_recording_ends...`, `pictures_are_taken_at_an_even_pace`). Run the Rust tests with `--test-threads=6`: with 32 at once each starts its own encoder and others time out
 - **Do not push `v2` before the release** (owner's decision, 2026-12-31). The repository is public, and `docs/v2/AUDIT.md` with `docs/v2/audit/` describes flaws in 1.8.1 that people still have. A `v*` tag starts a release
 - **Next:**
-  1. With the owner, about 10 minutes, their own SnipClip closed (same shortcuts): record while switching from speakers to headset, popup, area picker, pasting, and whether the library has the focus when it opens. Ask first, and say how often windows open
+  1. Done 2026-12-31 with the owner, in the real app (debug build of `981ae69`): the library opens with the keyboard in it, search, popup with `Enter` and a number, six screenshots saved in the library and as files (both screens, by the owner's word), recording at 60 pictures per second. Switching from speakers to headphones while recording: Windows switched at 16:00:41, the clip is silent for 0.49 s and then goes on with the headphones' sound
+     - Open: that clip starts with 6.3 s of complete silence. Ask the owner whether the music was already playing; if it was, sound starts late and that is a bug. The clip before it had sound from the start
   2. README pictures (`docs/vault.png` shows V1) and a licence (owner chooses)
   3. Installer: fresh install, and an upgrade from 1.8.1 that keeps the clips
   4. Push and publish, only on the owner's yes
