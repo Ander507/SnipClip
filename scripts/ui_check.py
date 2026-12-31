@@ -4,6 +4,7 @@ Usage: npx vite build && python scripts/ui_check.py [dist folder]
 Needs: pip install playwright, and Chrome or Edge.
 """
 import base64
+import datetime
 import functools
 import hashlib
 import http.server
@@ -39,6 +40,7 @@ FAKE = r"""
   };
   let items = options.mixed ? Array.from({ length: 700 }, (_, i) => mixed(i + 1)) : Array.from({ length: 700 }, (_, i) =>
     i % 10 === 5 ? item(i + 1, "link", `https://example.com/${i + 1}`) : item(i + 1, "text", `clip ${i + 1}`));
+  if (options.dates) items = options.dates.map((at, i) => ({ ...item(i + 1, "text", `clip ${i + 1}`), createdAt: at }));
   const inTab = (i, c) => !c || c === "all" || (c === "links" ? i.contentType === "link" : c === "text" ? i.contentType === "text" : false);
   const find = (q) => items.filter((i) => !q || i.content.includes(q));
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -146,11 +148,11 @@ with sync_playwright() as p:
 
     blocked = []
 
-    def open_page(query="", settings=None, mixed=False, missed=None, locked=False, transforms=[], slowList=0, **options):
+    def open_page(query="", settings=None, mixed=False, missed=None, locked=False, transforms=[], slowList=0, dates=None, **options):
         page = browser.new_page(viewport={"width": 1000, "height": 700}, **options)
         page.on("console", lambda m: blocked.append(m.text) if m.text.startswith("POLICY") else None)
         page.on("pageerror", lambda e: print("      page error:", str(e)[:200]))
-        page.add_init_script(f"window.fakeOptions = {json.dumps({'settings': settings or {}, 'mixed': mixed, 'missed': missed, 'locked': locked, 'transforms': transforms, 'slowList': slowList})}")
+        page.add_init_script(f"window.fakeOptions = {json.dumps({'settings': settings or {}, 'mixed': mixed, 'missed': missed, 'locked': locked, 'transforms': transforms, 'slowList': slowList, 'dates': dates})}")
         page.add_init_script(FAKE)
         page.goto(URL + query)
         page.wait_for_timeout(700)
@@ -738,6 +740,19 @@ with sync_playwright() as p:
     names = page.evaluate("[...document.querySelectorAll('[role=option]')].map(o => o.getAttribute('aria-label') || o.innerText)")
     check("keyboard, Wall: a text is announced with its words", any("clip 1" in n for n in names), names[:3])
     page.close()
+    # A computer in another language: words stay English like the rest, the clock stays its own
+    now = datetime.datetime.now()
+    noon = [(now - datetime.timedelta(days=3)).replace(hour=12, minute=5), datetime.datetime(2024, 5, 14, 12, 5)]
+    page = open_page(dates=[d.astimezone().isoformat() for d in noon], locale="da-DK")
+    days = page.locator("[role=listbox]").first.inner_text()
+    english = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()[noon[0].weekday()]
+    check("dates: day and month names are English on a Danish computer", english in days and "14 May 2024" in days, days[:120])
+    page.get_by_text("clip 2").first.click()
+    page.wait_for_timeout(300)
+    copied = page.evaluate("[...document.querySelectorAll('dd, div, span')].map(e => e.innerText).find(t => /^14\\D.*2024.*\\d\\d[.:]\\d\\d$/.test(t ?? '') && t.length < 40)")
+    check("dates: the preview says it in English with the computer's own clock", copied == "14 May 2024, 12.05", copied)
+    page.close()
+
     ordinary += blocked
     check("policy: nothing SnipClip does itself is blocked", not ordinary, sorted(set(ordinary))[:5])
     browser.close()

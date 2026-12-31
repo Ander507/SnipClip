@@ -40,14 +40,25 @@ export function relativeTime(iso: string, now = Date.now()): string {
 
 /**
  * One label where there is no day header (popup, grid tiles): "5m ago" / "14:08" today,
- * otherwise "Yesterday" · "Monday" · "Sep 14".
+ * otherwise "Yesterday" · "Monday" · "14 Sep".
  */
 export function shortWhen(iso: string, now = Date.now()): string {
   const day = dayLabel(iso, now);
   return day === "Today" ? relativeTime(iso, now) : day;
 }
 
-/** Group label for a timestamp: Today · Yesterday · Monday · Sep 14 · Sep 14, 2025. */
+const ownLocale = Intl.DateTimeFormat().resolvedOptions().locale;
+const wordLocale = /^en\b/i.test(ownLocale) ? ownLocale : "en-GB";
+
+/**
+ * A date with a day or month name in it. SnipClip is in English, so those are too, whatever the
+ * computer's language. Times and numbers without words keep the computer's own style.
+ */
+export function dateInWords(d: Date, options: Intl.DateTimeFormatOptions): string {
+  return d.toLocaleDateString(wordLocale, options);
+}
+
+/** Group label for a timestamp: Today · Yesterday · Monday · 14 Sep · 14 Sep 2025. */
 export function dayLabel(iso: string, now = Date.now()): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "Earlier";
@@ -56,10 +67,10 @@ export function dayLabel(iso: string, now = Date.now()): string {
   const days = Math.round((today - day) / 86_400_000);
   if (days <= 0) return "Today";
   if (days === 1) return "Yesterday";
-  if (days < 7) return d.toLocaleDateString([], { weekday: "long" });
+  if (days < 7) return dateInWords(d, { weekday: "long" });
   const sameYear = d.getFullYear() === new Date(now).getFullYear();
-  return d.toLocaleDateString(
-    [],
+  return dateInWords(
+    d,
     sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" }
   );
 }

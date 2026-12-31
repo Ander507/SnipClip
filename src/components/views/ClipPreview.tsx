@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Film, Play } from "lucide-react";
 import type { ClipboardItem } from "../../lib/types";
 import { getItem } from "../../lib/api";
-import { sourceLabel } from "../../lib/itemMeta";
+import { dateInWords, sourceLabel } from "../../lib/itemMeta";
 import { useItemThumbnail, useVideoPoster } from "../../lib/thumbnails";
 import { CodePreview } from "../CodePreview";
 import { formatDuration, imageFallback } from "../itemParts";
@@ -12,6 +12,11 @@ import { clipFacts, type ClipActions } from "./clipFacts";
 /** Colouring long code is slow, and so is laying out a megabyte of text. */
 const MAX_COLOURED = 20_000;
 const MAX_SHOWN = 100_000;
+
+const copiedAt = (iso: string) => {
+  const d = new Date(iso);
+  return `${dateInWords(d, { dateStyle: "medium" })}, ${d.toLocaleTimeString([], { timeStyle: "short" })}`;
+};
 
 /** The whole text of a clip; the list only carries the first part of long ones. */
 function useFullItem(item: ClipboardItem): { item: ClipboardItem; loading: boolean } {
@@ -159,7 +164,7 @@ function Shown({
       </div>
       <dl className="shrink-0 border-t border-line px-4 py-3">
         <Detail name="Type" value={[facts.kindLabel, facts.size].filter(Boolean).join(", ")} />
-        <Detail name="Copied" value={new Date(item.createdAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} />
+        <Detail name="Copied" value={copiedAt(item.createdAt)} />
         <Detail name="From" value={sourceLabel(item)} />
       </dl>
       <div className="shrink-0 border-t border-line p-2">
