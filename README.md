@@ -73,6 +73,7 @@ Everything in SnipClip runs locally in Rust: no cloud, no account, no telemetry.
 | Open vault | `Ctrl+Shift+V` |
 | Snip region | `Ctrl+Shift+S` |
 | Record region | `Ctrl+Shift+R` |
+| Save instant replay (when it is on) | `Ctrl+Shift+F10` |
 
 Inside the vault: `↑↓` navigate, `Enter` copy, `P` pin, `Delete` remove, `1`-`7` switch tab  
 In snip editor: `B` blur · `R` blackout redact · `Ctrl+Z` undo. Use blackout for passwords: a blur can sometimes be undone. Hiding something also replaces the original saved in Pictures.
@@ -80,6 +81,7 @@ In snip editor: `B` blur · `R` blackout redact · `Ctrl+Z` undo. Use blackout f
 ## Features
 
 - **Clipboard vault + Win+V popup**: searchable history for text, links, code, math, images, and recordings in local SQLite. **`Ctrl+Shift+D`** or **`Alt+C`** opens a floating clipboard panel over any app — pin, clear all, click to paste.
+- **Instant replay**: keeps the last part of your screen ready, so you can save what just happened. Off by default.
 - **Multi-monitor capture + annotation**: one overlay per display; physical coordinates handle negative desktop origins, so a secondary screen with a negative position still crops correctly. Draw, highlight, blur, arrows, callouts. The overlay hides and parks off-screen before capture, then waits ~150 ms so DWM flushes the compositor. No translucent UI baked into the shot.
 - **Screen recording + in-app trim**: region MP4/GIF with optional Windows desktop audio, then in-app trim/crop/mute/export. Simple MP4 trims use stream-copy for near-instant cuts.
 - **OCR + math auto-solve**: copy text from any image using the built-in Windows Media OCR engine (no bundled model, so the binary stays small). Copy arithmetic and SnipClip evaluates it, and saves the line with its answer (off by default; it never changes your clipboard). `2×3÷4` becomes `6`.
@@ -166,16 +168,16 @@ Before a still capture, overlays are hidden and parked off-screen, then the pipe
 
 `available_monitors()` drives one overlay window per display, positioned at each monitor's physical origin. Selection math uses `outerPosition` / scale factor (and the emitted desktop origin) so secondary screens with negative coordinates still crop correctly. Capture stitches or GDI-blits in absolute desktop space.
 
-### FFmpeg rawvideo pipeline
+### Recording pipeline
 
-Recording spawns FFmpeg with stdin as a raw BGRA source (`-f rawvideo -pixel_format bgra -i -`). Frames are written on a fixed wall-clock interval so the MP4 timeline stays 1:1 with real time even when the screen is static (stale frame replay) or the encoder stalls (resync instead of catch-up bursts).
+Recording sends uncompressed frames to FFmpeg over stdin, wrapped in Matroska so that each frame carries its own time. The video therefore stays in step with real time when the screen is still or the encoder is busy.
 
-Crash-safe buffer management:
+How it avoids losing a recording:
 
-- Capture thread to shared frame slot to encoder thread (no unbounded queue growth).
-- Exact frame byte checks before `write_all` on stdin.
+- The queue between capture and encoder holds two frames, so memory can't grow without limit.
+- An encoder that takes no frame for 15 seconds is ended, and what was recorded so far is kept.
+- Unfinished recordings are recovered at the next start.
 - Stop path drops stdin (EOF), waits for FFmpeg to finalize the container, then verifies a non-empty file.
-- Abort path kills the child and deletes partial output.
 - Optional WASAPI loopback audio is muxed in a second FFmpeg pass (`-c:v copy` + AAC).
 
 Post-record, the in-app editor runs trim/crop/mute/GIF via `process_video_clip`. Simple MP4 trims use `-c copy` (or `-c:v copy -an`) for near-instant cuts.

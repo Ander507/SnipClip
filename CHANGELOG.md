@@ -2,6 +2,54 @@
 
 All notable changes to SnipClip are documented here.
 
+## [2.0.0] — not released yet
+
+A new look, much safer storage, and far less memory used in the background.
+
+### Before you update
+
+- **There is no way back for new pictures.** SnipClip 1.8.1 can't open pictures saved by 2.0. Export a backup first if you may want to go back.
+- **If you use a vault password:** in 1.8.1 it did not really protect the library on disk. SnipClip 2.0 tells you when that is the case. Set the password again to encrypt the library.
+- The default instant replay shortcut is now `Ctrl+Shift+F10`, because the NVIDIA overlay uses `Alt+F10`. If you had replay on, you keep your shortcut.
+
+### New
+
+- **Four library views:** Split, Wall, Timeline and Cards (the old list).
+- **New logo, themes and clipboard popup.** Graphite is the new default theme; your saved theme and accent stay.
+- **Keep up to 100,000 clips.** The limit is in Settings > Storage & cleanup, which also shows how much space the library takes. New libraries keep 1,000.
+- **Linux, from source:** clipboard history and screenshots. Recording, replay, OCR and direct paste are Windows only. Not tested on a real Linux desktop yet.
+
+### Privacy and safety
+
+- The password now encrypts the whole library file, also while SnipClip runs. Recordings are separate files and are not encrypted.
+- Copies that password managers mark as private are not saved.
+- Hiding part of a screenshot also replaces the original in Pictures.
+- Deleted clips are wiped from the library file.
+- SnipClip asks before it downloads FFmpeg and checks the file before using it.
+- Each window may only do what it needs, and pages can't load outside content.
+
+### Fixes
+
+- **Backup and restore work.** Exporting failed every time before. A backup is checked before it replaces anything, and a damaged library is set aside instead of crashing SnipClip.
+- **Recordings are not lost** when SnipClip quits, crashes or the encoder hangs.
+- **Instant replay** survives sleep and changes of resolution, restarts itself when the recorder hangs, and pauses when the disk is almost full.
+- **Recorded sound** follows you when you switch sound device.
+- **One shortcut taken by another app** no longer blocks saving the other settings.
+- Long text without spaces no longer freezes the window, and slow work no longer freezes the others.
+- Search in the library ignores case in every language and no longer matches inside picture data.
+- The popup, menus and dialogs work with the keyboard, and small text is easier to read.
+- A window that breaks shows an error screen with a Reload button instead of staying blank.
+
+### Speed
+
+- Windows you are not using are unloaded, which frees most of the memory SnipClip held in the tray.
+- The library opens with your clips in it instead of an empty window.
+
+### Known limits
+
+- HDR screens are not tested, and instant replay does not correct HDR colours.
+- AMD and Intel video encoders are not tested.
+
 ## [1.8.1] — 2026-12-03
 
 Bug-fix and hardening release.

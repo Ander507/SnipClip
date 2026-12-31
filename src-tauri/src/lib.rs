@@ -280,7 +280,7 @@ pub fn run() {
                     // Fallback: embed generated PNG so tray never falls back to Tauri default
                     tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")).ok()
                 })
-                .expect("SnipClip tray icon missing — run `npx tauri icon icon-2.png`");
+                .expect("SnipClip tray icon missing — run `npx tauri icon docs/brand/icon.svg`");
 
             let _tray = TrayIconBuilder::new()
                 .icon(tray_icon)
