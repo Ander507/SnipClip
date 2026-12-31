@@ -239,3 +239,7 @@ See [CHANGELOG.md](./CHANGELOG.md) for version history.
 Built with [Tauri](https://tauri.app/), [React](https://react.dev/), [Tailwind CSS](https://tailwindcss.com/), [rusqlite](https://github.com/rusqlite/rusqlite), [arboard](https://github.com/1Password/arboard), [xcap](https://github.com/nashaofu/xcap), [FFmpeg](https://ffmpeg.org/), and [Lucide](https://lucide.dev/).
 
 If SnipClip saves you time, you can [buy me a white Monster](https://ko-fi.com/ander507).
+
+## Licence
+
+SnipClip is released under the [MIT licence](./LICENSE). The packages it is built with keep their own licences.

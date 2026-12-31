@@ -18,6 +18,7 @@ A new look, much safer storage, and far less memory used in the background.
 - **New logo, themes and clipboard popup.** Graphite is the new default theme; your saved theme and accent stay.
 - **Keep up to 100,000 clips.** The limit is in Settings > Storage & cleanup, which also shows how much space the library takes. New libraries keep 1,000.
 - **Linux, from source:** clipboard history and screenshots. Recording, replay, OCR and direct paste are Windows only. Not tested on a real Linux desktop yet.
+- **An open licence:** SnipClip is now released under the MIT licence.
 
 ### Privacy and safety
 

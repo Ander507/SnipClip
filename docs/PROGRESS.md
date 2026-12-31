@@ -132,7 +132,7 @@
 - **Next:**
   1. Done 2026-12-31 with the owner, in the real app (debug build of `981ae69`): the library opens with the keyboard in it, search, popup with `Enter` and a number, six screenshots saved in the library and as files (both screens, by the owner's word), recording at 60 pictures per second. Switching from speakers to headphones while recording: Windows switched at 16:00:41, the clip is silent for 0.49 s and then goes on with the headphones' sound
      - That clip starts with 6.3 s of complete silence. Most likely no bug: the owner thinks the recording was started before the music, no "desktop audio unavailable" was logged, the clip before it had sound from the start, and opening the sound device took 5 to 13 ms in 30 of 30 tries (on the device in use afterwards). Not proven; if sound ever starts late with music already playing, look at `pump` in `system_audio.rs`
-  2. README pictures (`docs/vault.png` shows V1) and a licence (owner chooses)
+  2. README pictures (`docs/vault.png` shows V1). Licence: MIT, chosen by the owner on 2026-12-31. Still to do: the installer carries no list of the licences of the packages inside it (453 crates, 42 npm packages; none forbids MIT), and most ask for their notice to come along
   3. Installer: fresh install, and an upgrade from 1.8.1 that keeps the clips
   4. Push and publish, only on the owner's yes
 - [x] Search (`db.rs`): the popup walks `idx_items_best` instead of sorting every match. Library search ignores case in all languages (`has`, not LIKE) and no longer matches inside picture data. 174 Rust tests. Speed: `docs/v2/BENCHMARKS.md`
