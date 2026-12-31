@@ -1344,6 +1344,8 @@ pub async fn unlock_vault(
     let db = db.inner().clone();
     blocking(move || {
         crate::password::unlock(&app_data, &db, &password)?;
+        #[cfg(windows)]
+        crate::start_with_windows::check(&app, &db);
         let mut settings = db.get_settings()?;
         clipboard::apply_settings(&settings);
         let problem = match hotkeys::apply_hotkeys(&app, &mut settings) {

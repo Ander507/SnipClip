@@ -36,6 +36,8 @@ mod vault;
 mod video_edit;
 mod video_editor_window;
 mod library_window;
+#[cfg(any(windows, test))]
+mod start_with_windows;
 mod windows_on_demand;
 
 use db::Database;
@@ -205,6 +207,8 @@ pub fn run() {
             let database = Arc::new(db);
             app.manage(parking_lot::Mutex::new(notice));
             app.manage(database.clone());
+            #[cfg(windows)]
+            start_with_windows::check(app.handle(), &database);
 
             // Autostart / --minimized: sit in tray only (hotkeys still work). A locked library saves
             // nothing, so ask for the password instead of hiding.

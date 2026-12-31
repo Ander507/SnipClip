@@ -34,6 +34,7 @@ A new look, much safer storage, and far less memory used in the background.
 - Day and month names in the library are in English like the rest of the app, also when Windows uses another language.
 - **Backup and restore work.** Exporting failed every time before. A backup is checked before it replaces anything, and a damaged library is set aside instead of crashing SnipClip.
 - **Recordings are not lost** when SnipClip quits, crashes or the encoder hangs.
+- **"Launch at startup" stays on after the upgrade,** also when the installer removes the old version first.
 - **Instant replay** survives sleep and changes of resolution, restarts itself when the recorder hangs, and pauses when the disk is almost full.
 - **Recorded sound** follows you when you switch sound device.
 - **One shortcut taken by another app** no longer blocks saving the other settings.
