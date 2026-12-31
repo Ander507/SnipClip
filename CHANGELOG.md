@@ -58,7 +58,6 @@ Bug-fix and hardening release.
 
 ### Fixes
 
-- Day and month names in the library are in English like the rest of the app, also when Windows uses another language.
 - **Crash fixed:** the "strip indent" transform could close SnipClip when lines were indented with a mix of tabs and non-breaking spaces.
 - **Safer themes:** theme import and export now go through the Windows Save / Open dialogs, with a 5 MB limit. Theme ids are validated, so a theme can no longer write files outside SnipClip's theme folder. `themes.json` is saved safely, and going past 40 themes shows a message instead of silently deleting your oldest theme.
 - **Pastes are no longer lost:** if SnipClip can't switch back to the app you came from, the clip stays on your clipboard and SnipClip tells you to press Ctrl+V.
@@ -100,7 +99,6 @@ Bug-fix and hardening release.
 
 ### Fixes
 
-- Day and month names in the library are in English like the rest of the app, also when Windows uses another language.
 - The sidebar now shows counts for Images, Screenshots, Clips and Links.
 - **Global hotkeys:** one hotkey taken by another app no longer disables all of them, because your previous hotkeys are kept. Conflicts between SnipClip's own shortcuts are caught before saving and name both actions. Combinations Windows relies on (Ctrl+C, Alt+F4, …) are blocked. There's a warning about NVIDIA's Alt+F10 / Alt+Z.
 - Search in the popup works again; it returned nothing since full-text search was added. Terms like `example.com` no longer error.
@@ -169,7 +167,6 @@ Bug-fix and hardening release.
 
 ### Fixes
 
-- Day and month names in the library are in English like the rest of the app, also when Windows uses another language.
 - OCR "Copy text" button never appeared on image rows.
 - Uneven gaps between vault rows (double-counted spacing and a measurement reset on every refresh).
 - Popup image cards were blurry.
@@ -192,7 +189,6 @@ Bug-fix and hardening release.
 
 ### Fixes
 
-- Day and month names in the library are in English like the rest of the app, also when Windows uses another language.
 - **Snip after record:** a late `closeSnipper` no longer parks a brand-new snip overlay.
 - **Hotkeys:** a bad/taken dock shortcut no longer wipes snip and clipboard bindings.
 
