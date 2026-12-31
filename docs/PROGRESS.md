@@ -42,7 +42,7 @@
   - Not checked in the real app: Enter and the popup's number keys pasting into another app, pictures and clips in Wall
   - Alt+F10 is taken on the owner's PC (NVIDIA Overlay runs and uses it by default), so the default replay shortcut is now Ctrl+Shift+F10. Upgrading moves it only for people who had replay off
 - [x] 7. README corrected for Linux, network use and shortcuts
-  - Pictures of the app use the default theme or OLED Black (owner's wish). `docs/vault.png` still shows V1: replace it with a real screenshot at the end
+  - Pictures of the app use the default theme or OLED Black (owner's wish). The README has them since 2026-12-31: `docs/library.png` (Wall), `docs/popup.png`, `docs/settings.png`, from the real program with made-up clips
 - [x] 8. Screenshots: S3, B13, B14. `src-tauri/src/screenshot_files.rs`, `src/components/SnipOverlay.tsx`
   - Hiding something (blur, blackout, filled shape) also replaces the file in Pictures, wipes the old picture from the library file, and replaces the screenshot on the clipboard if it is still there. Other edits leave the file alone
   - A file changed by another program, or an old one that cannot be matched, is kept and the editor says so
@@ -132,7 +132,7 @@
 - **Next:**
   1. Done 2026-12-31 with the owner, in the real app (debug build of `981ae69`): the library opens with the keyboard in it, search, popup with `Enter` and a number, six screenshots saved in the library and as files (both screens, by the owner's word), recording at 60 pictures per second. Switching from speakers to headphones while recording: Windows switched at 16:00:41, the clip is silent for 0.49 s and then goes on with the headphones' sound
      - That clip starts with 6.3 s of complete silence. Most likely no bug: the owner thinks the recording was started before the music, no "desktop audio unavailable" was logged, the clip before it had sound from the start, and opening the sound device took 5 to 13 ms in 30 of 30 tries (on the device in use afterwards). Not proven; if sound ever starts late with music already playing, look at `pump` in `system_audio.rs`
-  2. README pictures (`docs/vault.png` shows V1). Licence: MIT, chosen by the owner on 2026-12-31. The licences of the 476 packages inside the Windows version are in `src-tauri/THIRD-PARTY-LICENSES.txt`, made by `scripts/licences.mjs`; `--check` runs in check.yml. Installed through `bundle.resources`, and copied into the portable zip
+  2. README pictures: done. Found while taking them: day names in the library follow the computer's language ("tirsdag") while the app is in English (`src/lib/itemMeta.ts`, `toLocaleDateString([], { weekday })`); not fixed yet. Licence: MIT, chosen by the owner on 2026-12-31. The licences of the 476 packages inside the Windows version are in `src-tauri/THIRD-PARTY-LICENSES.txt`, made by `scripts/licences.mjs`; `--check` runs in check.yml. Installed through `bundle.resources`, and copied into the portable zip
   3. Installer: fresh install, and an upgrade from 1.8.1 that keeps the clips. Also look for `LICENSE.txt` and `THIRD-PARTY-LICENSES.txt` in the installed folder (not seen in a real installer yet)
   4. Push and publish, only on the owner's yes
 - [x] Search (`db.rs`): the popup walks `idx_items_best` instead of sorting every match. Library search ignores case in all languages (`has`, not LIKE) and no longer matches inside picture data. 174 Rust tests. Speed: `docs/v2/BENCHMARKS.md`

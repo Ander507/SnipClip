@@ -9,7 +9,7 @@ A tray app for clipboard history, screenshots, screen recording, OCR, and in-app
 </p>
 
 <p align="center">
-  <img src="docs/vault.png" alt="SnipClip clipboard vault showing captured images" width="900" />
+  <img src="docs/library.png" alt="The SnipClip library in Wall view: copied text, links, code, images and screenshots as tiles" width="900" />
 </p>
 
 <p align="center">
@@ -91,8 +91,8 @@ In snip editor: `B` blur · `R` blackout redact · `Ctrl+Z` undo. Use blackout f
 - **Tray-first**: global shortcuts, launch at login, signed updates, custom themes.
 
 <p align="center">
-  <img src="docs/snip.png" alt="Selecting a region with SnipClip" width="48%" />
-  <img src="docs/settings.png" alt="SnipClip settings and global shortcuts" width="48%" />
+  <img src="docs/popup.png" alt="The clipboard popup with pinned and recent clips, each with a number to paste it" width="28%" />
+  <img src="docs/settings.png" alt="SnipClip settings: eleven themes, accent colours and window material" width="66%" />
 </p>
 
 ## Technical architecture
